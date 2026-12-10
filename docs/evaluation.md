@@ -43,9 +43,11 @@ allow it, the node gets an `OrderProblem` and is not evaluated:
 
 ## Evaluating
 
-A `Store` keeps the results between evaluations. `Store::evaluate(&plan, &inputs, callback)` walks
-the plan in order. For each enabled node that is in order and whose `deps` were all evaluated, it
-calls the callback with a `Ctx`:
+A `Store` keeps the results between evaluations. `Store::evaluate(&plan, &inputs, &mut host)` walks
+the plan in order. The host is a `Host`: a closure `FnMut(&Ctx<K, O>) -> Result<Done<O>, E>`, or a
+type of the host's own, which may keep state that every node writes into, such as one product of the
+whole list. For each enabled node that is in order and whose `deps` were all evaluated, it calls
+`Host::evaluate` with a `Ctx`:
 
 - `ctx.output(key)`: what a node above produced.
 - `ctx.value(source)`, `ctx.typed(source, ty)`, `ctx.function(source, params)`: an expression
@@ -82,13 +84,21 @@ the outputs, bindings and names of the last clean evaluation, takes the new prob
 sets `stale`, so a host can show what is wrong while everything else stays as it was. The next clean
 evaluation replaces both and clears `stale`.
 
-Leaving `Hold` forgets what was held.
+Leaving `Hold` forgets what was held. Before a held output stands in, `Host::hold` is called with
+it: a host with state of its own puts the output back into that state there, and may return false
+to decline, so the node stays failed and blocks what depends on it.
+
+A host whose nodes write into state of its own keeps that state transactional itself: when
+`Store::commit` returns results marked `stale`, it goes back to the state it had after the last
+clean evaluation.
 
 ## Stepping
 
-`Store::begin(&plan, &inputs)` gives an `Evaluation` that `step`s one node at a time, so a host can
-spread a long list across frames. `begin_to(.., end)` stops after the first `end` nodes, as above a
-rollback bar; `set_end` moves that later. An `Evaluation` clones, so one stopped partway is a
-checkpoint to go on from while the plan and inputs it began with still hold. `finish` gives a
-`Finished` for `Store::commit`. In `AllOrNothing` an evaluation that did not reach its end commits
-nothing.
+`Store::begin(&plan, inputs)` gives an `Evaluation`, and `Store::step(&mut evaluation, &plan,
+&mut host)` evaluates one node of it, so a host can spread a long list across frames. An
+`Evaluation` owns everything it has made and borrows nothing, so it can be kept in a resource
+between frames; it must be stepped with the plan it began on. `begin_to(.., end)` stops after the
+first `end` nodes, as above a rollback bar, and `set_end` moves that later. An `Evaluation` clones,
+so one stopped partway is a checkpoint to go on from while the plan and inputs it began with still
+hold. `finish(&plan)` gives a `Finished` for `Store::commit`. In `AllOrNothing` an evaluation that
+did not reach its end commits nothing.

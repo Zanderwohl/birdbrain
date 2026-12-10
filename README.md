@@ -15,7 +15,7 @@ let plan = Plan::new(items.iter().map(|&(key, name, source)| {
 .unwrap();
 
 let mut store = Store::new(Mode::AllOrNothing);
-let results = store.evaluate(&plan, &Inputs::new([("t", 10.0)]), |ctx| {
+let results = store.evaluate(&plan, &Inputs::new([("t", 10.0)]), &mut |ctx: &birdbrain::Ctx<_, ()>| {
     let (_, _, source) = items.iter().find(|item| item.0 == *ctx.key()).unwrap();
     let value = ctx.value(source)?;
     Ok::<_, birdbrain::Error>(Done::new(()).binding(Bound::Value(value)))

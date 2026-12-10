@@ -1,9 +1,10 @@
 //! Walks a [`Plan`] in order, asking the host to evaluate each node, and keeps what each node
 //! produced and the names it bound.
 //!
-//! Birdbrain never sees what a node is. The host's callback gets a [`Ctx`] holding the outputs of
-//! the nodes above, and a [`Scope`] of the names bound so far to compile expressions against, and
-//! returns the node's output and, for a node that defines a name, what the name is bound to.
+//! Birdbrain never sees what a node is. The [`Host`] (a closure will do) gets a [`Ctx`] holding the
+//! outputs of the nodes above, and a [`Scope`] of the names bound so far to compile expressions
+//! against, and returns the node's output and, for a node that defines a name, what the name is
+//! bound to. A host may also keep state of its own that every node writes into.
 //!
 //! A node is not evaluated when it is out of order or something it depends on was not evaluated;
 //! it gets a [`Problem`] instead, and the rest of the list still evaluates. What a failure leaves
@@ -318,6 +319,24 @@ impl<K: Ord, O, E> Results<K, O, E> {
     }
 }
 
+/// What evaluates each node. A closure `FnMut(&Ctx<K, O>) -> Result<Done<O>, E>` is one.
+pub trait Host<K, O, E> {
+    fn evaluate(&mut self, ctx: &Ctx<K, O>) -> Result<Done<O>, E>;
+
+    /// In [`Mode::Hold`], a node that failed has `output` from its last evaluation without a
+    /// problem. Returns whether it stands in for the node, so what depends on it still evaluates. A
+    /// host that keeps state of its own puts the output back into it here.
+    fn hold(&mut self, _key: &K, _output: &O) -> bool {
+        true
+    }
+}
+
+impl<K, O, E, F: FnMut(&Ctx<K, O>) -> Result<Done<O>, E>> Host<K, O, E> for F {
+    fn evaluate(&mut self, ctx: &Ctx<K, O>) -> Result<Done<O>, E> {
+        self(ctx)
+    }
+}
+
 /// The results of the latest evaluation, and what a failing node may hold.
 #[derive(Debug, Clone)]
 pub struct Store<K, O, E> {
@@ -325,6 +344,12 @@ pub struct Store<K, O, E> {
     results: Results<K, O, E>,
     /// In [`Mode::Hold`], each node's latest output and binding made without a problem.
     held: BTreeMap<K, (O, Option<Bound>)>,
+}
+
+impl<K: Ord + Clone, O: Clone, E: Clone> Default for Store<K, O, E> {
+    fn default() -> Self {
+        Store::new(Mode::default())
+    }
 }
 
 impl<K: Ord + Clone, O: Clone, E: Clone> Store<K, O, E> {
@@ -363,30 +388,22 @@ impl<K: Ord + Clone, O: Clone, E: Clone> Store<K, O, E> {
         &mut self,
         plan: &Plan<K>,
         inputs: &Inputs,
-        f: impl FnMut(&Ctx<K, O>) -> Result<Done<O>, E>,
+        host: &mut impl Host<K, O, E>,
     ) -> &Results<K, O, E> {
-        let mut evaluation = self.begin(plan, inputs);
-        evaluation.run(f);
-        let finished = evaluation.finish();
-        self.commit(finished)
+        let mut evaluation = self.begin(plan, inputs.clone());
+        self.run(&mut evaluation, plan, host);
+        self.commit(evaluation.finish(plan))
     }
 
     /// An evaluation of the whole list, to step a node at a time.
-    pub fn begin<'a>(&'a self, plan: &'a Plan<K>, inputs: &'a Inputs) -> Evaluation<'a, K, O, E> {
+    pub fn begin(&self, plan: &Plan<K>, inputs: Inputs) -> Evaluation<K, O, E> {
         self.begin_to(plan, inputs, plan.len())
     }
 
     /// An evaluation of the first `end` nodes, as above a rollback bar.
-    pub fn begin_to<'a>(
-        &'a self,
-        plan: &'a Plan<K>,
-        inputs: &'a Inputs,
-        end: usize,
-    ) -> Evaluation<'a, K, O, E> {
+    pub fn begin_to(&self, plan: &Plan<K>, inputs: Inputs, end: usize) -> Evaluation<K, O, E> {
         Evaluation {
-            plan,
             inputs,
-            held: &self.held,
             mode: self.mode,
             at: 0,
             end: end.min(plan.len()),
@@ -398,6 +415,27 @@ impl<K: Ord + Clone, O: Clone, E: Clone> Store<K, O, E> {
             problems: BTreeMap::new(),
             succeeded: Vec::new(),
         }
+    }
+
+    /// Evaluates the next node of `evaluation`, which must have begun on `plan`. False once there
+    /// is none left.
+    pub fn step(
+        &self,
+        evaluation: &mut Evaluation<K, O, E>,
+        plan: &Plan<K>,
+        host: &mut impl Host<K, O, E>,
+    ) -> bool {
+        evaluation.step(plan, &self.held, host)
+    }
+
+    /// Steps `evaluation` to its end.
+    pub fn run(
+        &self,
+        evaluation: &mut Evaluation<K, O, E>,
+        plan: &Plan<K>,
+        host: &mut impl Host<K, O, E>,
+    ) {
+        while evaluation.step(plan, &self.held, host) {}
     }
 
     /// Takes in a finished evaluation according to the mode it began in.
@@ -413,10 +451,8 @@ impl<K: Ord + Clone, O: Clone, E: Clone> Store<K, O, E> {
             self.held.retain(|key, _| keys.contains(key));
             for key in succeeded {
                 if let Some(output) = results.outputs.get(&key) {
-                    self.held.insert(
-                        key.clone(),
-                        (output.clone(), results.bound.get(&key).cloned()),
-                    );
+                    let bound = results.bound.get(&key).cloned();
+                    self.held.insert(key.clone(), (output.clone(), bound));
                 }
             }
         }
@@ -430,13 +466,12 @@ impl<K: Ord + Clone, O: Clone, E: Clone> Store<K, O, E> {
     }
 }
 
-/// An evaluation partway through. Clone one to keep a checkpoint and go on from it later, so long
-/// as the plan and inputs it began with still hold.
+/// An evaluation partway through, owning everything it has made, so it can be kept across frames.
+/// Clone one to keep a checkpoint and go on from it later, so long as the plan and inputs it began
+/// with still hold.
 #[derive(Debug, Clone)]
-pub struct Evaluation<'a, K, O, E> {
-    plan: &'a Plan<K>,
-    inputs: &'a Inputs,
-    held: &'a BTreeMap<K, (O, Option<Bound>)>,
+pub struct Evaluation<K, O, E> {
+    inputs: Inputs,
     mode: Mode,
     at: usize,
     end: usize,
@@ -470,19 +505,27 @@ impl<K, O, E> Finished<K, O, E> {
     }
 }
 
-impl<'a, K: Ord + Clone, O: Clone, E: Clone> Evaluation<'a, K, O, E> {
+impl<K: Ord + Clone, O: Clone, E: Clone> Evaluation<K, O, E> {
     /// How many nodes have been stepped past.
     pub fn at(&self) -> usize {
         self.at
+    }
+
+    pub fn end(&self) -> usize {
+        self.end
     }
 
     pub fn is_done(&self) -> bool {
         self.at >= self.end
     }
 
-    /// Moves where it stops, never before where it is.
-    pub fn set_end(&mut self, end: usize) {
-        self.end = end.clamp(self.at, self.plan.len());
+    /// Moves where it stops, never before where it is nor past the end of `plan`.
+    pub fn set_end(&mut self, plan: &Plan<K>, end: usize) {
+        self.end = end.clamp(self.at, plan.len().max(self.at));
+    }
+
+    pub fn inputs(&self) -> &Inputs {
+        &self.inputs
     }
 
     pub fn outputs(&self) -> &BTreeMap<K, O> {
@@ -493,16 +536,28 @@ impl<'a, K: Ord + Clone, O: Clone, E: Clone> Evaluation<'a, K, O, E> {
         &self.problems
     }
 
-    pub fn scope(&self) -> Scope<'_> {
-        Scope::new(self.inputs, &self.bindings)
+    /// Whether `key` was evaluated, or held a result that stands in for it.
+    pub fn evaluated(&self, key: &K) -> bool {
+        self.evaluated.contains(key)
     }
 
-    /// Evaluates the next node. False once there is none left.
-    pub fn step(&mut self, mut f: impl FnMut(&Ctx<K, O>) -> Result<Done<O>, E>) -> bool {
+    pub fn scope(&self) -> Scope<'_> {
+        Scope::new(&self.inputs, &self.bindings)
+    }
+
+    fn step(
+        &mut self,
+        plan: &Plan<K>,
+        held: &BTreeMap<K, (O, Option<Bound>)>,
+        host: &mut impl Host<K, O, E>,
+    ) -> bool {
         if self.is_done() {
             return false;
         }
-        let node = &self.plan.nodes()[self.at];
+        let Some(node) = plan.nodes().get(self.at) else {
+            self.end = self.at;
+            return false;
+        };
         self.at += 1;
         if !node.enabled {
             return !self.is_done();
@@ -516,9 +571,9 @@ impl<'a, K: Ord + Clone, O: Clone, E: Clone> Evaluation<'a, K, O, E> {
                 key: &node.key,
                 deps: &node.deps,
                 outputs: &self.outputs,
-                scope: Scope::new(self.inputs, &self.bindings),
+                scope: Scope::new(&self.inputs, &self.bindings),
             };
-            f(&ctx).map_err(Problem::Failed)
+            host.evaluate(&ctx).map_err(Problem::Failed)
         };
         let key = node.key.clone();
         match result {
@@ -531,8 +586,9 @@ impl<'a, K: Ord + Clone, O: Clone, E: Clone> Evaluation<'a, K, O, E> {
             Err(problem) => {
                 self.problems.insert(key.clone(), problem);
                 let held = (self.mode == Mode::Hold)
-                    .then(|| self.held.get(&key))
-                    .flatten();
+                    .then(|| held.get(&key))
+                    .flatten()
+                    .filter(|(output, _)| host.hold(&key, output));
                 match held {
                     Some((output, bound)) => {
                         self.evaluated.insert(key.clone());
@@ -564,20 +620,10 @@ impl<'a, K: Ord + Clone, O: Clone, E: Clone> Evaluation<'a, K, O, E> {
         }
     }
 
-    /// Steps to the end.
-    pub fn run(&mut self, mut f: impl FnMut(&Ctx<K, O>) -> Result<Done<O>, E>) {
-        while self.step(&mut f) {}
-    }
-
     /// Stops here. Unless it reached its end, [`Mode::AllOrNothing`] commits nothing from it.
-    pub fn finish(self) -> Finished<K, O, E> {
+    pub fn finish(self, plan: &Plan<K>) -> Finished<K, O, E> {
         let complete = self.is_done();
-        let keys = self
-            .plan
-            .nodes()
-            .iter()
-            .map(|node| node.key.clone())
-            .collect();
+        let keys = plan.nodes().iter().map(|node| node.key.clone()).collect();
         Finished {
             results: Results {
                 outputs: self.outputs,

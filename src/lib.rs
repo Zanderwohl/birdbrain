@@ -29,7 +29,7 @@ pub use builtin::{Arity, Builtin, CONSTANTS};
 pub use compile::{Env, Param, Program, Types, check, compile};
 pub use error::{Error, ErrorKind, Expected};
 pub use evaluate::{
-    Bound, Ctx, Done, Evaluation, Finished, Inputs, Mode, Problem, Results, Scope, Store,
+    Bound, Ctx, Done, Evaluation, Finished, Host, Inputs, Mode, Problem, Results, Scope, Store,
 };
 pub use parse::{Ast, MAX_DEPTH, Reads, names_read, parse, reads};
 pub use plan::{DuplicateKey, Node, OrderProblem, Plan, Planned, legal_range};

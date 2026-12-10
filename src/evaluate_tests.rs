@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use crate::*;
 
 /// A host's item: a Variable when it has a name, else a point at `source`'s value plus the point it
@@ -96,7 +98,7 @@ fn host(items: &[Item]) -> impl FnMut(&Ctx<u32, f64>) -> Result<Done<f64>, Error
 
 fn run(store: &mut Store<u32, f64, Error>, items: &[Item], t: f64) -> Results<u32, f64, Error> {
     store
-        .evaluate(&plan(items), &inputs(t), host(items))
+        .evaluate(&plan(items), &inputs(t), &mut host(items))
         .clone()
 }
 
@@ -313,18 +315,16 @@ fn all_or_nothing_commits_nothing_from_an_evaluation_stopped_early() {
     let mut store = Store::new(Mode::AllOrNothing);
     let items = [var(1, "x", "1"), var(2, "y", "2")];
     let plan = plan(&items);
-    let inputs = inputs(0.0);
-    let mut evaluation = store.begin(&plan, &inputs);
-    evaluation.step(host(&items));
-    let finished = evaluation.finish();
+    let mut evaluation = store.begin(&plan, inputs(0.0));
+    store.step(&mut evaluation, &plan, &mut host(&items));
+    let finished = evaluation.finish(&plan);
     assert!(!finished.is_complete());
     assert!(store.commit(finished).stale);
     assert!(store.results().outputs.is_empty());
 
-    let above_the_bar = store.begin_to(&plan, &inputs, 1);
-    let mut above_the_bar = above_the_bar;
-    above_the_bar.run(host(&items));
-    let results = store.commit(above_the_bar.finish());
+    let mut above_the_bar = store.begin_to(&plan, inputs(0.0), 1);
+    store.run(&mut above_the_bar, &plan, &mut host(&items));
+    let results = store.commit(above_the_bar.finish(&plan));
     assert!(!results.stale);
     assert_eq!(results.outputs.keys().copied().collect::<Vec<_>>(), [1]);
 }
@@ -338,22 +338,72 @@ fn stepping_from_a_checkpoint_matches_one_run() {
         point(4, "c", None),
     ];
     let plan = plan(&items);
-    let inputs = inputs(3.0);
     let store: Store<u32, f64, Error> = Store::new(Mode::BestEffort);
 
-    let mut checkpoint = store.begin_to(&plan, &inputs, 2);
-    checkpoint.run(host(&items));
+    let mut checkpoint = store.begin_to(&plan, inputs(3.0), 2);
+    store.run(&mut checkpoint, &plan, &mut host(&items));
     assert_eq!(checkpoint.at(), 2);
     assert_eq!(checkpoint.scope().value("b"), Ok(Value::Number(6.0)));
     let mut resumed = checkpoint.clone();
-    resumed.set_end(plan.len());
+    resumed.set_end(&plan, plan.len());
     let mut steps = 0;
-    while resumed.step(host(&items)) {
+    while store.step(&mut resumed, &plan, &mut host(&items)) {
         steps += 1;
     }
     assert_eq!(steps, 1);
 
-    let mut whole = store.begin(&plan, &inputs);
-    whole.run(host(&items));
-    assert_eq!(resumed.finish().results(), whole.finish().results());
+    let mut whole = store.begin(&plan, inputs(3.0));
+    store.run(&mut whole, &plan, &mut host(&items));
+    assert_eq!(
+        resumed.finish(&plan).results(),
+        whole.finish(&plan).results()
+    );
+}
+
+/// A host whose nodes add into one total of its own, as a host's shared state would, and which
+/// lets a held output stand in only when it is not zero.
+struct Total {
+    sum: f64,
+    sources: BTreeMap<u32, &'static str>,
+}
+
+impl Host<u32, f64, Error> for Total {
+    fn evaluate(&mut self, ctx: &Ctx<u32, f64>) -> Result<Done<f64>, Error> {
+        let Value::Number(n) = ctx.typed(self.sources[ctx.key()], Type::Number)? else {
+            unreachable!()
+        };
+        self.sum += n;
+        Ok(Done::new(n))
+    }
+
+    fn hold(&mut self, _: &u32, output: &f64) -> bool {
+        self.sum += output;
+        *output != 0.0
+    }
+}
+
+#[test]
+fn a_host_puts_held_outputs_back_into_its_own_state() {
+    let plan = Plan::new([Node::new(1), Node::new(2), Node::new(3).depending_on([2])]).unwrap();
+    let mut store = Store::new(Mode::Hold);
+    let total = |sources: [&'static str; 3]| Total {
+        sum: 0.0,
+        sources: BTreeMap::from([(1, sources[0]), (2, sources[1]), (3, sources[2])]),
+    };
+    let mut host = total(["2", "0", "1"]);
+    store.evaluate(&plan, &inputs(0.0), &mut host);
+    assert_eq!(host.sum, 3.0);
+
+    let mut host = total(["2 +", "0", "1"]);
+    let results = store.evaluate(&plan, &inputs(0.0), &mut host).clone();
+    assert_eq!(host.sum, 3.0, "1 held its 2");
+    assert_eq!(results.problems.len(), 1);
+
+    let mut host = total(["2", "0 +", "1"]);
+    let results = store.evaluate(&plan, &inputs(0.0), &mut host).clone();
+    assert_eq!(
+        results.problems[&3],
+        Problem::Blocked(2),
+        "2 held a zero, which it declined"
+    );
 }
