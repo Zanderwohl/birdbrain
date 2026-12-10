@@ -44,6 +44,21 @@ pub enum ErrorKind {
         left: Type,
         right: Type,
     },
+    /// A tuple of this many components, outside [`crate::TUPLE_LENGTHS`].
+    TupleLength(usize),
+    /// A tuple as a component of a tuple.
+    NestedTuple,
+    /// A host's value or argument holding a tuple that [`crate::Value::tuple`] would refuse, or a
+    /// host's type naming one.
+    BadTuple,
+    /// A component read from a value that is no tuple.
+    NotATuple(Type),
+    /// A component read with letters other than `x`, `y`, `z` and `w`, more than four of them, or
+    /// past the end of a tuple this long.
+    NoComponent {
+        name: String,
+        len: u8,
+    },
     BadParamName(String),
     DuplicateParam(String),
     /// More than a `u16` of literals or called functions, or a `u8` of arguments.
@@ -69,6 +84,8 @@ pub enum Expected {
     Else,
     CloseParen,
     CommaOrCloseParen,
+    /// A component's letters, after a `.`.
+    Component,
     End,
 }
 

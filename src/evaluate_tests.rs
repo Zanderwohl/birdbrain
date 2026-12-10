@@ -407,3 +407,15 @@ fn a_host_puts_held_outputs_back_into_its_own_state() {
         "2 held a zero, which it declined"
     );
 }
+
+#[test]
+fn the_inputs_carry_the_unit_of_angles() {
+    let plan = Plan::new([Node::new(1).defining("right")]).unwrap();
+    let inputs = Inputs::default().with_angles(Angles::Degrees);
+    let mut store = Store::new(Mode::BestEffort);
+    let results = store.evaluate(&plan, &inputs, &mut |ctx: &Ctx<i32, ()>| {
+        let value = ctx.value("cos(90) + sin(90)")?;
+        Ok::<_, crate::Error>(Done::new(()).binding(Bound::Value(value)))
+    });
+    assert_eq!(results.value("right"), Some(&Value::Number(1.0)));
+}

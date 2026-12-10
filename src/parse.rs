@@ -32,7 +32,13 @@ pub(crate) enum NodeKind {
     Text(String),
     Bool(bool),
     Name(String),
-    Call { name: String, args: Vec<Node> },
+    Call {
+        name: String,
+        args: Vec<Node>,
+    },
+    Tuple(Vec<Node>),
+    /// `.x`, or several letters for a tuple of those components.
+    Component(Box<Node>, String),
     Neg(Box<Node>),
     Not(Box<Node>),
     Binary(BinOp, Box<Node>, Box<Node>),
@@ -84,8 +90,10 @@ struct Parser {
 fn node(kind: NodeKind, span: Range<usize>) -> Result<Node, Error> {
     let height = 1 + match &kind {
         NodeKind::Number(_) | NodeKind::Text(_) | NodeKind::Bool(_) | NodeKind::Name(_) => 0,
-        NodeKind::Call { args, .. } => args.iter().map(|a| a.height).max().unwrap_or(0),
-        NodeKind::Neg(a) | NodeKind::Not(a) => a.height,
+        NodeKind::Call { args, .. } | NodeKind::Tuple(args) => {
+            args.iter().map(|a| a.height).max().unwrap_or(0)
+        }
+        NodeKind::Neg(a) | NodeKind::Not(a) | NodeKind::Component(a, _) => a.height,
         NodeKind::Binary(_, a, b) => a.height.max(b.height),
         NodeKind::If(a, b, c) => a.height.max(b.height).max(c.height),
     };
@@ -224,12 +232,32 @@ impl Parser {
 
     fn unary(&mut self) -> Result<Node, Error> {
         if self.peek() != Some(&Tok::Minus) {
-            return self.primary();
+            let inner = self.primary()?;
+            return self.components(inner);
         }
         let start = self.bump().start;
         let inner = self.nested(Self::unary)?;
         let span = start..inner.span.end;
         node(NodeKind::Neg(Box::new(inner)), span)
+    }
+
+    /// `primary { "." name }`, binding tighter than unary minus and `^`. Called after `primary`
+    /// returns rather than around it, so nesting costs no extra stack frame.
+    #[inline(never)]
+    fn components(&mut self, mut inner: Node) -> Result<Node, Error> {
+        while self.peek() == Some(&Tok::Dot) {
+            self.bump();
+            let Some(Tok::Name(name)) = self.peek().cloned() else {
+                return Err(Error::at(
+                    ErrorKind::Expected(Expected::Component),
+                    self.here(),
+                ));
+            };
+            let end = self.bump().end;
+            let span = inner.span.start..end;
+            inner = node(NodeKind::Component(Box::new(inner), name), span)?;
+        }
+        Ok(inner)
     }
 
     fn primary(&mut self) -> Result<Node, Error> {
@@ -249,14 +277,39 @@ impl Parser {
             Some(Tok::LParen) => {
                 self.bump();
                 let mut inner = self.expr()?;
-                let close = self.expect(Tok::RParen, Expected::CloseParen)?;
-                inner.span = span.start..close.end;
-                return Ok(inner);
+                if self.peek() != Some(&Tok::Comma) {
+                    let close = self.expect(Tok::RParen, Expected::CloseParen)?;
+                    inner.span = span.start..close.end;
+                    return Ok(inner);
+                }
+                return self.tuple(inner, span.start);
             }
             _ => return Err(Error::at(ErrorKind::Expected(Expected::Expression), span)),
         };
         self.bump();
         node(kind, span)
+    }
+
+    /// The rest of a tuple after its first component, up to the `)`.
+    #[inline(never)]
+    fn tuple(&mut self, first: Node, start: usize) -> Result<Node, Error> {
+        let mut items = vec![first];
+        let close = loop {
+            match self.peek() {
+                Some(Tok::Comma) => {
+                    self.bump();
+                    items.push(self.expr()?);
+                }
+                Some(Tok::RParen) => break self.bump(),
+                _ => {
+                    return Err(Error::at(
+                        ErrorKind::Expected(Expected::CommaOrCloseParen),
+                        self.here(),
+                    ));
+                }
+            }
+        };
+        node(NodeKind::Tuple(items), start..close.end)
     }
 
     fn call(&mut self, name: String, start: usize) -> Result<Node, Error> {
@@ -346,7 +399,12 @@ fn collect(node: &Node, params: &[Param], out: &mut Reads) {
                 collect(a, params, out);
             }
         }
-        NodeKind::Neg(a) | NodeKind::Not(a) => collect(a, params, out),
+        NodeKind::Tuple(items) => {
+            for a in items {
+                collect(a, params, out);
+            }
+        }
+        NodeKind::Neg(a) | NodeKind::Not(a) | NodeKind::Component(a, _) => collect(a, params, out),
         NodeKind::Binary(_, a, b) => {
             collect(a, params, out);
             collect(b, params, out);
@@ -376,6 +434,11 @@ mod tests {
                     let args: Vec<_> = args.iter().map(show).collect();
                     format!("{name}({})", args.join(", "))
                 }
+                NodeKind::Tuple(items) => {
+                    let items: Vec<_> = items.iter().map(show).collect();
+                    format!("<{}>", items.join(", "))
+                }
+                NodeKind::Component(a, name) => format!("{}.{name}", show(a)),
                 NodeKind::Neg(a) => format!("(-{})", show(a)),
                 NodeKind::Not(a) => format!("(not {})", show(a)),
                 NodeKind::Binary(op, a, b) => format!("({} {op:?} {})", show(a), show(b)),
@@ -415,6 +478,22 @@ mod tests {
         assert_eq!(shape("clamp(x, 0, max(a, b))"), "clamp(x, 0, max(a, b))");
         assert_eq!(shape("f()"), "f()");
         assert_eq!(shape(r#""a" + "b""#), r#"("a" Add "b")"#);
+    }
+
+    #[test]
+    fn tuples_and_components() {
+        assert_eq!(shape("(1, 2)"), "<1, 2>");
+        assert_eq!(shape("(1)"), "1");
+        assert_eq!(shape("(a, (b, c)).x"), "<a, <b, c>>.x");
+        assert_eq!(shape("-p.x^2"), "((-p.x) Pow 2)");
+        assert_eq!(shape("f(x).yz.x"), "f(x).yz.x");
+        assert_eq!(shape("(1, 2, 3, 4, 5)"), "<1, 2, 3, 4, 5>");
+        assert_eq!(fails("p.").kind, ErrorKind::Expected(Expected::Component));
+        assert_eq!(fails("p.1").kind, ErrorKind::Expected(Expected::Component));
+        assert_eq!(
+            fails("(1, 2").kind,
+            ErrorKind::Expected(Expected::CommaOrCloseParen)
+        );
     }
 
     #[test]

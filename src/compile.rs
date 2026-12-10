@@ -11,13 +11,21 @@ use std::sync::Arc;
 use crate::builtin::{Arity, Builtin, CONSTANTS};
 use crate::error::{Error, ErrorKind};
 use crate::parse::{Ast, BinOp, Node, NodeKind};
-use crate::value::{Type, Value, is_valid_name};
+use crate::value::{Element, TUPLE_LENGTHS, Type, Value, is_valid_name};
 
 /// One argument of a function Variable.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Param {
     pub name: String,
     pub ty: Type,
+}
+
+/// The unit the library's trigonometry takes and gives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Angles {
+    #[default]
+    Radians,
+    Degrees,
 }
 
 /// What the expression's names refer to. A name should have one binding at most; if it has more, an
@@ -27,6 +35,10 @@ pub trait Env {
     /// compiling, such as the time. A host should refuse its input names for Variables.
     fn input(&self, _name: &str) -> Option<u16> {
         None
+    }
+    /// The unit `sin`, `cos`, `tan`, `asin`, `acos`, `atan` and `atan2` take and give.
+    fn angles(&self) -> Angles {
+        Angles::Radians
     }
     fn value(&self, name: &str) -> Option<&Value>;
     fn function(&self, name: &str) -> Option<&Arc<Program>>;
@@ -51,6 +63,10 @@ pub(crate) enum Op {
     Input(u16),
     /// This program's argument, counted from the first.
     Arg(u8),
+    /// Pops this many scalars and pushes them as a tuple, the first popped last.
+    Tuple(u8),
+    /// Pops a tuple and pushes the components [`swizzle`] encodes.
+    Swizzle(u16),
     Neg,
     Not,
     Add,
@@ -147,6 +163,10 @@ pub trait Types {
     fn input(&self, _name: &str) -> Option<u16> {
         None
     }
+    /// As [`Env::angles`].
+    fn angles(&self) -> Angles {
+        Angles::Radians
+    }
     fn ty(&self, name: &str) -> Option<Type>;
 }
 
@@ -159,26 +179,49 @@ impl Types for () {
 /// The type `ast` gives, checked against types alone. It compiles against a stand-in value of each
 /// name's type, so it accepts exactly what [`compile`] does, without a second set of type rules.
 pub fn check(ast: &Ast, params: &[Param], types: &impl Types) -> Result<Type, Error> {
-    compile(ast, params, &StandIns(types)).map(|program| program.ty)
+    let stand_ins = StandIns {
+        types,
+        values: stand_in_types().map(Value::zero),
+        bad: Value::Tuple(Vec::new()),
+    };
+    compile(ast, params, &stand_ins).map(|program| program.ty)
 }
 
-static NUMBER: Value = Value::Number(0.0);
-static TEXT: Value = Value::Text(String::new());
-static BOOL: Value = Value::Bool(false);
+/// Every type a value can have: three scalars and a tuple of each length of each.
+fn stand_in_types() -> [Type; 12] {
+    let mut out = [Type::Number; 12];
+    let mut i = 3;
+    out[..3].copy_from_slice(&Type::ALL);
+    for element in [Element::Number, Element::Text, Element::Bool] {
+        for len in TUPLE_LENGTHS {
+            out[i] = Type::Tuple(element, len as u8);
+            i += 1;
+        }
+    }
+    out
+}
 
-struct StandIns<'a, T>(&'a T);
+struct StandIns<'a, T> {
+    types: &'a T,
+    values: [Value; 12],
+    /// For a type no value can have, such as a tuple of five, so it fails as [`ErrorKind::BadTuple`]
+    /// rather than as an unknown name.
+    bad: Value,
+}
 
 impl<T: Types> Env for StandIns<'_, T> {
     fn input(&self, name: &str) -> Option<u16> {
-        self.0.input(name)
+        self.types.input(name)
+    }
+
+    fn angles(&self) -> Angles {
+        self.types.angles()
     }
 
     fn value(&self, name: &str) -> Option<&Value> {
-        self.0.ty(name).map(|ty| match ty {
-            Type::Number => &NUMBER,
-            Type::Text => &TEXT,
-            Type::Bool => &BOOL,
-        })
+        let ty = self.types.ty(name)?;
+        let found = self.values.iter().find(|value| value.ty() == ty);
+        Some(found.unwrap_or(&self.bad))
     }
 
     fn function(&self, _: &str) -> Option<&Arc<Program>> {
@@ -198,6 +241,9 @@ struct Compiler<'a, E> {
 
 impl<E: Env> Compiler<'_, E> {
     fn push(&mut self, value: Value, node: &Node) -> Result<Type, Error> {
+        if !value.is_well_formed() {
+            return Err(Error::at(ErrorKind::BadTuple, node.span.clone()));
+        }
         let index = u16::try_from(self.literals.len())
             .map_err(|_| Error::at(ErrorKind::TooLarge, node.span.clone()))?;
         let ty = value.ty();
@@ -224,10 +270,19 @@ impl<E: Env> Compiler<'_, E> {
             NodeKind::Bool(b) => self.push(Value::Bool(*b), node),
             NodeKind::Name(name) => self.name(name, node),
             NodeKind::Call { name, args } => self.call(name, args, node),
+            NodeKind::Tuple(items) => self.tuple(items, node),
+            NodeKind::Component(inner, letters) => self.component(inner, letters, node),
             NodeKind::Neg(a) => {
-                self.typed(a, Type::Number)?;
+                let found = self.node(a)?;
+                if !found.is_numeric() {
+                    let expected = Type::Number;
+                    return Err(Error::at(
+                        ErrorKind::WrongType { expected, found },
+                        a.span.clone(),
+                    ));
+                }
                 self.ops.push(Op::Neg);
-                Ok(Type::Number)
+                Ok(found)
             }
             NodeKind::Not(a) => {
                 self.typed(a, Type::Bool)?;
@@ -249,6 +304,54 @@ impl<E: Env> Compiler<'_, E> {
                 Ok(left)
             }
         }
+    }
+
+    fn tuple(&mut self, items: &[Node], node: &Node) -> Result<Type, Error> {
+        if !TUPLE_LENGTHS.contains(&items.len()) {
+            return Err(Error::at(
+                ErrorKind::TupleLength(items.len()),
+                node.span.clone(),
+            ));
+        }
+        let left = self.node(&items[0])?;
+        let element = Element::of(left)
+            .ok_or_else(|| Error::at(ErrorKind::NestedTuple, items[0].span.clone()))?;
+        for item in &items[1..] {
+            let right = self.node(item)?;
+            if right != left {
+                let kind = match Element::of(right) {
+                    Some(_) => ErrorKind::Mismatch { left, right },
+                    None => ErrorKind::NestedTuple,
+                };
+                return Err(Error::at(kind, item.span.clone()));
+            }
+        }
+        self.ops.push(Op::Tuple(items.len() as u8));
+        Ok(Type::Tuple(element, items.len() as u8))
+    }
+
+    fn component(&mut self, inner: &Node, letters: &str, node: &Node) -> Result<Type, Error> {
+        let found = self.node(inner)?;
+        let Some((element, len)) = found.tuple() else {
+            return Err(Error::at(ErrorKind::NotATuple(found), node.span.clone()));
+        };
+        let no_component = || {
+            let name = letters.to_string();
+            Error::at(ErrorKind::NoComponent { name, len }, node.span.clone())
+        };
+        let mut indices = Vec::new();
+        for letter in letters.chars() {
+            let index = "xyzw".find(letter).ok_or_else(no_component)?;
+            if index >= len as usize || indices.len() == 4 {
+                return Err(no_component());
+            }
+            indices.push(index as u8);
+        }
+        self.ops.push(Op::Swizzle(swizzle::encode(&indices)));
+        Ok(match indices.len() {
+            1 => element.ty(),
+            n => Type::Tuple(element, n as u8),
+        })
     }
 
     /// An argument, then an input, then a Variable, then a constant.
@@ -330,16 +433,23 @@ impl<E: Env> Compiler<'_, E> {
             ));
         }
         let n = u8::try_from(args.len()).map_err(|_| Error::at(ErrorKind::TooLarge, span()))?;
-        for (i, arg) in args.iter().enumerate() {
-            match b.param(i) {
-                Some(ty) => self.typed(arg, ty)?,
-                None => {
-                    self.node(arg)?;
-                }
-            }
+        let mut types = Vec::with_capacity(args.len());
+        for arg in args {
+            types.push(self.node(arg)?);
         }
+        let ty = b
+            .check(&types)
+            .map_err(|(i, kind)| Error::at(kind, args[i].span.clone()))?;
+        let degrees = self.env.angles() == Angles::Degrees;
+        let b = match degrees {
+            true => b.in_degrees(),
+            false => b,
+        };
         self.ops.push(Op::Call(b, n));
-        Ok(b.result())
+        if degrees && b.gives_an_angle() {
+            self.ops.push(Op::Call(Builtin::Degrees, 1));
+        }
+        Ok(ty)
     }
 
     fn function(&mut self, name: &str, f: &Arc<Program>, node: &Node) -> Result<u16, Error> {
@@ -365,12 +475,42 @@ impl<E: Env> Compiler<'_, E> {
             Error::at(ErrorKind::WrongType { expected, found }, at.span.clone())
         };
         let mismatch = || Error::at(ErrorKind::Mismatch { left, right }, node.span.clone());
+        let not_numeric = || {
+            let (found, at) = if left.is_numeric() {
+                (right, b)
+            } else {
+                (left, a)
+            };
+            let expected = Type::Number;
+            Error::at(ErrorKind::WrongType { expected, found }, at.span.clone())
+        };
         let (op, ty) = match op {
             BinOp::Add => match (left, right) {
-                (Type::Number, Type::Number) => (Op::Add, Type::Number),
                 (Type::Text, Type::Text) => (Op::Concat, Type::Text),
-                (Type::Bool, Type::Bool) => return Err(wrong(Type::Number)),
+                _ if left == right && left.is_numeric() => (Op::Add, left),
+                _ if left == right => return Err(not_numeric()),
                 _ => return Err(mismatch()),
+            },
+            BinOp::Sub => match (left, right) {
+                _ if left == right && left.is_numeric() => (Op::Sub, left),
+                _ if left.is_numeric() && right.is_numeric() => return Err(mismatch()),
+                _ => return Err(not_numeric()),
+            },
+            // A tuple times a tuple could mean three things, so it is refused.
+            BinOp::Mul | BinOp::Div => match (left, right) {
+                (Type::Number, Type::Number) => (Self::scale(op), Type::Number),
+                (Type::Tuple(Element::Number, _), Type::Number) => (Self::scale(op), left),
+                (Type::Number, Type::Tuple(Element::Number, _)) if op == BinOp::Mul => {
+                    (Op::Mul, right)
+                }
+                _ if left.is_numeric() && right.is_numeric() => {
+                    let (expected, found) = (Type::Number, right);
+                    return Err(Error::at(
+                        ErrorKind::WrongType { expected, found },
+                        b.span.clone(),
+                    ));
+                }
+                _ => return Err(not_numeric()),
             },
             BinOp::Eq | BinOp::Ne => {
                 if left != right {
@@ -389,9 +529,6 @@ impl<E: Env> Compiler<'_, E> {
                     return Err(wrong(Type::Number));
                 }
                 match op {
-                    BinOp::Sub => (Op::Sub, Type::Number),
-                    BinOp::Mul => (Op::Mul, Type::Number),
-                    BinOp::Div => (Op::Div, Type::Number),
                     BinOp::Rem => (Op::Rem, Type::Number),
                     BinOp::Pow => (Op::Pow, Type::Number),
                     BinOp::Lt => (Op::Lt, Type::Bool),
@@ -404,5 +541,26 @@ impl<E: Env> Compiler<'_, E> {
         };
         self.ops.push(op);
         Ok(ty)
+    }
+
+    fn scale(op: BinOp) -> Op {
+        if op == BinOp::Mul { Op::Mul } else { Op::Div }
+    }
+}
+
+/// A component read packed into a `u16`: the count (1 to 4) in the low three bits, then two bits
+/// per index.
+pub(crate) mod swizzle {
+    pub fn encode(indices: &[u8]) -> u16 {
+        let mut code = indices.len() as u16;
+        for (i, &index) in indices.iter().enumerate() {
+            code |= (index as u16) << (3 + 2 * i);
+        }
+        code
+    }
+
+    pub fn decode(code: u16) -> impl Iterator<Item = usize> {
+        let len = (code & 0b111) as usize;
+        (0..len).map(move |i| ((code >> (3 + 2 * i)) & 0b11) as usize)
     }
 }

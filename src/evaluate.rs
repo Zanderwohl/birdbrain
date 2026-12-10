@@ -13,7 +13,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use crate::compile::{Env, Param, Program, Types, compile};
+use crate::compile::{Angles, Env, Param, Program, Types, compile};
 use crate::error::{Error, ErrorKind};
 use crate::parse::parse;
 use crate::plan::{OrderProblem, Plan};
@@ -21,11 +21,12 @@ use crate::run::evaluate;
 use crate::value::{Type, Value};
 
 /// The host's inputs: Numbers every expression may read by name, given anew to each evaluation,
-/// such as the time. Each is a slot, numbered in the order given.
+/// such as the time. Each is a slot, numbered in the order given. Also the unit of angles.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Inputs {
     names: Vec<String>,
     values: Vec<f64>,
+    angles: Angles,
 }
 
 impl Inputs {
@@ -43,6 +44,16 @@ impl Inputs {
             }
         }
         inputs
+    }
+
+    /// The unit the library's trigonometry takes and gives, radians unless set.
+    pub fn with_angles(mut self, angles: Angles) -> Inputs {
+        self.angles = angles;
+        self
+    }
+
+    pub fn angles(&self) -> Angles {
+        self.angles
     }
 
     pub fn names(&self) -> &[String] {
@@ -79,6 +90,10 @@ impl Inputs {
 impl Env for Inputs {
     fn input(&self, name: &str) -> Option<u16> {
         self.slot(name)
+    }
+
+    fn angles(&self) -> Angles {
+        self.angles
     }
 
     fn value(&self, _: &str) -> Option<&Value> {
@@ -167,6 +182,10 @@ impl Env for Scope<'_> {
         self.inputs.slot(name)
     }
 
+    fn angles(&self) -> Angles {
+        self.inputs.angles
+    }
+
     fn value(&self, name: &str) -> Option<&Value> {
         self.bindings.get(name)?.value()
     }
@@ -179,6 +198,10 @@ impl Env for Scope<'_> {
 impl Types for Scope<'_> {
     fn input(&self, name: &str) -> Option<u16> {
         self.inputs.slot(name)
+    }
+
+    fn angles(&self) -> Angles {
+        self.inputs.angles
     }
 
     fn ty(&self, name: &str) -> Option<Type> {

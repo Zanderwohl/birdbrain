@@ -1,6 +1,6 @@
 //! A small expression language and an evaluator for ordered lists of named values.
 //!
-//! An expression is a pure function over numbers, text and bools: no state, no effects, no loops,
+//! An expression is a pure function over numbers, text, bools and tuples of one of them: no state, no effects, no loops,
 //! no recursion, and the same result natively and in wasm. See `docs/language.md`.
 //!
 //! An expression goes through three stages:
@@ -26,7 +26,7 @@ mod run;
 mod value;
 
 pub use builtin::{Arity, Builtin, CONSTANTS};
-pub use compile::{Env, Param, Program, Types, check, compile};
+pub use compile::{Angles, Env, Param, Program, Types, check, compile};
 pub use error::{Error, ErrorKind, Expected};
 pub use evaluate::{
     Bound, Ctx, Done, Evaluation, Finished, Host, Inputs, Mode, Problem, Results, Scope, Store,
@@ -34,7 +34,7 @@ pub use evaluate::{
 pub use parse::{Ast, MAX_DEPTH, Reads, names_read, parse, reads};
 pub use plan::{DuplicateKey, Node, OrderProblem, Plan, Planned, legal_range};
 pub use run::{Run, STEP_LIMIT, Status, TEXT_LIMIT, evaluate};
-pub use value::{KEYWORDS, Type, Value, is_reserved, is_valid_name};
+pub use value::{Element, KEYWORDS, TUPLE_LENGTHS, Type, Value, is_reserved, is_valid_name};
 
 /// Whether `name` is a library function or constant.
 pub fn is_library(name: &str) -> bool {

@@ -37,14 +37,16 @@ compare_op  = "==" | "!=" | "<" | "<=" | ">" | ">=" ;
 sum         = product { ( "+" | "-" ) product } ;
 product     = power { ( "*" | "/" | "%" ) power } ;
 power       = unary [ "^" power ] ;               (* right-associative: 2^3^2 = 2^9 *)
-unary       = "-" unary | primary ;               (* binds tighter than ^: -2^2 = 4 *)
+unary       = "-" unary | postfix ;               (* binds tighter than ^: -2^2 = 4 *)
+postfix     = primary { "." name } ;              (* a component: -p.x^2 = (-(p.x))^2 *)
 
 primary     = number
             | text
             | "true" | "false"
             | call
             | name
-            | "(" expr ")" ;
+            | "(" expr ")"
+            | "(" expr "," expr { "," expr } ")" ;  (* a tuple; (a) is grouping *)
 call        = name "(" [ expr { "," expr } ] ")" ;
 
 name        = name_start { name_char } ;          (* minus keywords *)
@@ -68,24 +70,41 @@ the parser, the compiler and `Drop` recurse and the browser's stack is small.
 
 ## Types
 
-Three types: Number (`f64`), Text and Bool. Nothing converts
+Three scalar types, Number (`f64`), Text and Bool, and tuples of them. Nothing converts
 implicitly; `text(x)` turns any value into text.
+
+A **tuple** is two to four components of one scalar type (`TUPLE_LENGTHS`), written `(1, 2, 3)`:
+`(1, true)` and a tuple inside a tuple are errors. Its type is its element type and length
+(`Type::Tuple(Element::Number, 3)`). A component is read by letter, `x`, `y`, `z` and `w` for the
+first to the fourth; several letters give a tuple of those components, in that order, repeats
+allowed: `p.xz`, `p.zyx`, `p.xx`. A point in the plan and the same point in 3D are tuples of two
+and three numbers, and `p.xz`, `extend` and `truncate` go between them.
 
 | operator | operands | result |
 |---|---|---|
-| `-` (unary), `+ - * / % ^` | Number | Number |
+| `-` (unary) | Number, or a tuple of numbers | the same, each component negated |
+| `+ -` | Number and Number, or two tuples of numbers of one length | the same, component by component |
+| `* /` | Number and Number, or a tuple of numbers and a Number (`*` either way round) | the same, each component scaled |
+| `% ^` | Number | Number |
 | `+` | Text and Text | Text, joined |
 | `< <= > >=` | Number | Bool |
-| `== !=` | two of the same type | Bool |
+| `== !=` | two of the same type, tuples included | Bool |
 | `not and or` | Bool | Bool |
 | `if c then a else b` | `c` Bool, `a` and `b` of the same type | that type |
+
+A tuple times a tuple is refused: it could mean the dot product, the cross product or a product
+per component, so an expression says which with `dot`, `cross` or its components.
 
 Every expression is checked before it runs, so a run never meets a type it does not expect.
 
 ## Library
 
-All angles are radians. `min` and `max` take one argument or more; every other function takes a
-fixed number. `fract(x)` is `x - floor(x)`, so it lies in [0, 1) for negative `x` too.
+Angles are radians unless the host declares degrees (`Env::angles` and `Types::angles`, or
+`Inputs::with_angles` for the evaluator), which `sin`, `cos`, `tan`, `asin`, `acos`, `atan` and
+`atan2` then take and give. In degrees, `sin`, `cos` and `tan` are exact at every multiple of 90°,
+so `cos(90)` is 0. `radians` and `degrees` convert as their names say, whichever unit the host uses. `min` and `max` take one argument or more; every other
+function takes a fixed number. `fract(x)` is `x - floor(x)`, so it lies in [0, 1) for negative `x`
+too.
 
 | | functions |
 |---|---|
@@ -94,6 +113,11 @@ fixed number. `fract(x)` is `x - floor(x)`, so it lies in [0, 1) for negative `x
 | powers and logs | `sqrt cbrt pow exp ln log2 log10` |
 | trigonometry | `sin cos tan asin acos atan atan2(y, x) hypot radians degrees` |
 | text | `text(x)` |
+| tuples | `extend(t, v)` appends `v`, of `t`'s element type; `truncate(t)` drops the last component |
+| tuples of numbers | `length(v) distance(a, b) dot(a, b) normalize(v) cross(a, b)` (three components); `lerp` takes two tuples of one length and a number |
+
+`extend` refuses to make a tuple of five and `truncate` one of one. `normalize` of a zero tuple is
+not finite, so it is an error.
 
 ## Running
 
@@ -121,8 +145,11 @@ owns its stack and programs, so it can be kept and stepped within a budget each 
   multiply and an add on its own.
 - Number literals parse through `str::parse`, and `text` formats through `Display`; both are exact
   and the same everywhere.
-- A result that is NaN or infinite is an error, so a NaN's payload, which may differ between
-  platforms, never reaches a value or a cache key.
+- `length`, `distance` and `dot` sum their products left to right.
+- A result that is NaN or infinite, or a tuple with such a component, is an error, so a NaN's
+  payload, which may differ between platforms, never reaches a value or a cache key. Only the
+  final value is checked: a NaN in a branch not taken, in a component not read, or in a comparison
+  is dropped with it, so `(0/0, 5).y` is 5.
 - A run stops past `STEP_LIMIT` ops and joined text past `TEXT_LIMIT` bytes. Function Variables
   that each call the one above twice double the work per Variable, so these bound it. The counts
   are the same on every platform, so the errors are too.

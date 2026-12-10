@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use crate::builtin::{Arity, apply};
-use crate::compile::{Op, Program};
+use crate::compile::{Op, Program, swizzle};
 use crate::error::{Error, ErrorKind};
 use crate::value::Value;
 
@@ -56,6 +56,9 @@ impl Run {
                 expected,
                 found: args.len(),
             }));
+        }
+        if !args.iter().all(Value::is_well_formed) {
+            return Err(Error::run(ErrorKind::BadTuple));
         }
         for (arg, &expected) in args.iter().zip(&program.params) {
             if arg.ty() != expected {
@@ -120,7 +123,7 @@ impl Run {
             self.frames.pop();
             if !self.frames.is_empty() {
                 self.stack.push(value);
-            } else if matches!(value, Value::Number(n) if !n.is_finite()) {
+            } else if !value.is_finite() {
                 return Err(Error::run(ErrorKind::NotFinite));
             } else {
                 self.outcome = Some(Ok(value));
@@ -133,18 +136,35 @@ impl Run {
             Op::Push(i) => stack.push(frame.program.literals[i as usize].clone()),
             Op::Input(slot) => stack.push(Value::Number(self.inputs[slot as usize])),
             Op::Arg(i) => stack.push(stack[frame.base + i as usize].clone()),
+            Op::Tuple(n) => {
+                let from = stack.len() - n as usize;
+                let components = stack.split_off(from);
+                stack.push(Value::Tuple(components));
+            }
+            Op::Swizzle(code) => {
+                let Value::Tuple(components) = pop(stack) else {
+                    unreachable!("the checker reads components only of a tuple")
+                };
+                let mut picked: Vec<Value> = swizzle::decode(code)
+                    .map(|i| components[i].clone())
+                    .collect();
+                stack.push(match picked.len() {
+                    1 => picked.remove(0),
+                    _ => Value::Tuple(picked),
+                });
+            }
             Op::Neg => {
-                let a = number(stack);
-                stack.push(Value::Number(-a));
+                let a = pop(stack);
+                stack.push(map(a, |x| -x));
             }
             Op::Not => {
                 let a = boolean(stack);
                 stack.push(Value::Bool(!a));
             }
-            Op::Add => numbers(stack, |a, b| a + b),
-            Op::Sub => numbers(stack, |a, b| a - b),
-            Op::Mul => numbers(stack, |a, b| a * b),
-            Op::Div => numbers(stack, |a, b| a / b),
+            Op::Add => arithmetic(stack, |a, b| a + b),
+            Op::Sub => arithmetic(stack, |a, b| a - b),
+            Op::Mul => arithmetic(stack, |a, b| a * b),
+            Op::Div => arithmetic(stack, |a, b| a / b),
             Op::Rem => numbers(stack, |a, b| a % b),
             Op::Pow => numbers(stack, libm::pow),
             Op::Concat => {
@@ -179,6 +199,9 @@ impl Run {
             Op::Call(b, n) => {
                 let from = stack.len() - n as usize;
                 let value = apply(b, &stack[from..]);
+                if matches!(&value, Value::Text(t) if t.len() > TEXT_LIMIT) {
+                    return Err(Error::run(ErrorKind::TextTooLong));
+                }
                 stack.truncate(from);
                 stack.push(value);
             }
@@ -232,6 +255,44 @@ fn numbers(stack: &mut Vec<Value>, f: impl Fn(f64, f64) -> f64) {
     let b = number(stack);
     let a = number(stack);
     stack.push(Value::Number(f(a, b)));
+}
+
+fn map(value: Value, f: impl Fn(f64) -> f64) -> Value {
+    let number = |v: Value| match v {
+        Value::Number(n) => f(n),
+        v => unreachable!("the checker allowed {v} in arithmetic"),
+    };
+    match value {
+        Value::Tuple(components) => Value::Tuple(
+            components
+                .into_iter()
+                .map(|c| Value::Number(number(c)))
+                .collect(),
+        ),
+        v => Value::Number(number(v)),
+    }
+}
+
+/// Between two numbers, two tuples of numbers one component at a time, or a tuple and a number.
+fn arithmetic(stack: &mut Vec<Value>, f: impl Fn(f64, f64) -> f64) {
+    let b = pop(stack);
+    let a = pop(stack);
+    let result = match (a, b) {
+        (Value::Number(a), Value::Number(b)) => Value::Number(f(a, b)),
+        (Value::Tuple(a), Value::Tuple(b)) => Value::Tuple(
+            a.into_iter()
+                .zip(b)
+                .map(|pair| match pair {
+                    (Value::Number(a), Value::Number(b)) => Value::Number(f(a, b)),
+                    _ => unreachable!("the checker allowed only numbers"),
+                })
+                .collect(),
+        ),
+        (tuple @ Value::Tuple(_), Value::Number(b)) => map(tuple, |a| f(a, b)),
+        (Value::Number(a), tuple @ Value::Tuple(_)) => map(tuple, |b| f(a, b)),
+        (a, b) => unreachable!("the checker allowed {a} and {b} in arithmetic"),
+    };
+    stack.push(result);
 }
 
 fn compare(stack: &mut Vec<Value>, f: impl Fn(f64, f64) -> bool) {

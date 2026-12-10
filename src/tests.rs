@@ -458,3 +458,304 @@ fn check_agrees_with_compile() {
         assert_eq!(check(&ast, &[], &Of(&scope)), compiled, "{src}");
     }
 }
+
+fn numbers(src: &str) -> Vec<f64> {
+    eval(src)
+        .as_numbers()
+        .unwrap_or_else(|| panic!("{src} gave no tuple of numbers"))
+}
+
+fn ty(src: &str) -> Type {
+    check(&parse(src).unwrap(), &[], &()).unwrap()
+}
+
+/// A host that declares degrees.
+struct InDegrees;
+
+impl Env for InDegrees {
+    fn angles(&self) -> Angles {
+        Angles::Degrees
+    }
+
+    fn value(&self, _: &str) -> Option<&Value> {
+        None
+    }
+
+    fn function(&self, _: &str) -> Option<&Arc<Program>> {
+        None
+    }
+}
+
+fn degrees(src: &str) -> f64 {
+    let program = compile(&parse(src).unwrap(), &[], &InDegrees).unwrap();
+    match evaluate(Arc::new(program), Vec::new(), &[]).unwrap() {
+        Value::Number(n) => n,
+        v => panic!("{src} gave {v}"),
+    }
+}
+
+#[test]
+fn tuples_are_made_and_read() {
+    assert_eq!(numbers("(1, 2, 3)"), [1.0, 2.0, 3.0]);
+    assert_eq!(num("(1, 2, 3).y"), 2.0);
+    assert_eq!(numbers("(1, 2, 3).xz"), [1.0, 3.0]);
+    assert_eq!(numbers("(1, 2).yxx"), [2.0, 1.0, 1.0]);
+    assert_eq!(eval(r#"("a", "b").y"#), Value::Text("b".into()));
+    assert_eq!(ty("(true, false, true)"), Type::Tuple(Element::Bool, 3));
+    assert_eq!(ty(r#"("a", "b").xy"#), Type::Tuple(Element::Text, 2));
+    assert_eq!(
+        num("-(1, 2).y^2"),
+        4.0,
+        "a component binds tighter than minus"
+    );
+    assert_eq!(eval("(1, 2)"), eval("(1, 2).xy"));
+}
+
+#[test]
+fn a_tuple_is_two_to_four_of_one_scalar_type() {
+    let env = Scope::default();
+    assert_eq!(error("(1, 2, 3, 4, 5)", &env), ErrorKind::TupleLength(5));
+    assert_eq!(
+        error("(1, true)", &env),
+        ErrorKind::Mismatch {
+            left: Type::Number,
+            right: Type::Bool
+        }
+    );
+    assert_eq!(error("((1, 2), (3, 4))", &env), ErrorKind::NestedTuple);
+    assert_eq!(error("(1, (2, 3))", &env), ErrorKind::NestedTuple);
+    assert_eq!(
+        error("(1, 2).w", &env),
+        ErrorKind::NoComponent {
+            name: "w".into(),
+            len: 2
+        }
+    );
+    assert_eq!(
+        error("(1, 2).xa", &env),
+        ErrorKind::NoComponent {
+            name: "xa".into(),
+            len: 2
+        }
+    );
+    assert_eq!(
+        error("(1, 2).xxxxx", &env),
+        ErrorKind::NoComponent {
+            name: "xxxxx".into(),
+            len: 2
+        }
+    );
+    assert_eq!(error("3.x", &env), ErrorKind::NotATuple(Type::Number));
+}
+
+#[test]
+fn arithmetic_on_tuples_goes_component_by_component() {
+    assert_eq!(numbers("(1, 2, 3) + (10, 20, 30)"), [11.0, 22.0, 33.0]);
+    assert_eq!(numbers("(1, 2) - (1, 1)"), [0.0, 1.0]);
+    assert_eq!(numbers("(1, 2) * 3"), [3.0, 6.0]);
+    assert_eq!(numbers("3 * (1, 2)"), [3.0, 6.0]);
+    assert_eq!(numbers("(3, 6) / 3"), [1.0, 2.0]);
+    assert_eq!(numbers("-(1, -2)"), [-1.0, 2.0]);
+    assert_eq!(eval("(1, 2) == (1, 2)"), Value::Bool(true));
+    assert_eq!(eval(r#"("a", "b") != ("a", "c")"#), Value::Bool(true));
+    assert_eq!(numbers("if true then (1, 2) else (3, 4)"), [1.0, 2.0]);
+
+    let env = Scope::default();
+    let pair = Type::Tuple(Element::Number, 2);
+    let triple = Type::Tuple(Element::Number, 3);
+    assert_eq!(
+        error("(1, 2) * (3, 4)", &env),
+        ErrorKind::WrongType {
+            expected: Type::Number,
+            found: pair
+        },
+        "a tuple times a tuple is refused"
+    );
+    assert_eq!(
+        error("3 / (1, 2)", &env),
+        ErrorKind::WrongType {
+            expected: Type::Number,
+            found: pair
+        }
+    );
+    assert_eq!(
+        error("(1, 2) + (1, 2, 3)", &env),
+        ErrorKind::Mismatch {
+            left: pair,
+            right: triple
+        }
+    );
+    assert_eq!(
+        error("(1, 2) + 1", &env),
+        ErrorKind::Mismatch {
+            left: pair,
+            right: Type::Number
+        }
+    );
+    assert_eq!(
+        error(r#"("a", "b") + ("c", "d")"#, &env),
+        ErrorKind::WrongType {
+            expected: Type::Number,
+            found: Type::Tuple(Element::Text, 2)
+        }
+    );
+    assert_eq!(
+        error("(1, 2) < (3, 4)", &env),
+        ErrorKind::WrongType {
+            expected: Type::Number,
+            found: pair
+        }
+    );
+    assert_eq!(error("(1, 0) / 0", &env), ErrorKind::NotFinite);
+}
+
+#[test]
+fn the_tuple_library() {
+    assert_eq!(numbers("extend((1, 2), 3)"), [1.0, 2.0, 3.0]);
+    assert_eq!(numbers("truncate((1, 2, 3))"), [1.0, 2.0]);
+    assert_eq!(
+        ty(r#"extend(("a", "b"), "c")"#),
+        Type::Tuple(Element::Text, 3)
+    );
+    assert_eq!(num("length((3, 4))"), 5.0);
+    assert_eq!(num("distance((1, 1), (4, 5))"), 5.0);
+    assert_eq!(num("dot((1, 2, 3), (4, 5, 6))"), 32.0);
+    assert_eq!(numbers("normalize((0, 3, 4))"), [0.0, 0.6, 0.8]);
+    assert_eq!(numbers("cross((1, 0, 0), (0, 1, 0))"), [0.0, 0.0, 1.0]);
+    assert_eq!(numbers("lerp((0, 10), (10, 20), 0.5)"), [5.0, 15.0]);
+    assert_eq!(num("lerp(0, 10, 0.25)"), 2.5);
+    assert_eq!(eval("text((1, 2))"), Value::Text("(1, 2)".into()));
+    assert_eq!(eval(r#"text(("a", "b"))"#), Value::Text("(a, b)".into()));
+
+    let env = Scope::default();
+    assert_eq!(
+        error("extend((1, 2, 3, 4), 5)", &env),
+        ErrorKind::TupleLength(5)
+    );
+    assert_eq!(error("truncate((1, 2))", &env), ErrorKind::TupleLength(1));
+    assert_eq!(
+        error("extend((1, 2), true)", &env),
+        ErrorKind::WrongType {
+            expected: Type::Number,
+            found: Type::Bool
+        }
+    );
+    assert_eq!(error("length(3)", &env), ErrorKind::NotATuple(Type::Number));
+    assert_eq!(
+        error("cross((1, 0), (0, 1))", &env),
+        ErrorKind::WrongType {
+            expected: Type::Tuple(Element::Number, 3),
+            found: Type::Tuple(Element::Number, 2)
+        }
+    );
+    assert_eq!(
+        error("dot((1, 2), (1, 2, 3))", &env),
+        ErrorKind::WrongType {
+            expected: Type::Tuple(Element::Number, 2),
+            found: Type::Tuple(Element::Number, 3)
+        }
+    );
+    assert_eq!(
+        error("lerp((0, 1), 2, 0.5)", &env),
+        ErrorKind::WrongType {
+            expected: Type::Tuple(Element::Number, 2),
+            found: Type::Number
+        }
+    );
+    assert_eq!(error("normalize((0, 0))", &env), ErrorKind::NotFinite);
+}
+
+#[test]
+fn a_host_reads_tuples_from_its_variables() {
+    let env = Scope::default()
+        .with("corner", Value::numbers(&[1.0, 0.0, 2.0]).unwrap())
+        .with("story", Value::Number(4.0));
+    assert_eq!(
+        eval_in("corner + (0, story, 0)", &env).unwrap(),
+        Value::numbers(&[1.0, 4.0, 2.0]).unwrap()
+    );
+    struct Typed;
+    impl Types for Typed {
+        fn ty(&self, name: &str) -> Option<Type> {
+            (name == "corner").then_some(Type::Tuple(Element::Number, 3))
+        }
+    }
+    assert_eq!(
+        check(&parse("corner.xz").unwrap(), &[], &Typed).unwrap(),
+        Type::Tuple(Element::Number, 2)
+    );
+    let env = Scope::default().define(
+        "lift",
+        &[("p", Type::Tuple(Element::Number, 2)), ("h", Type::Number)],
+        "extend(p, h)",
+    );
+    assert_eq!(
+        eval_in("lift((1, 2), 3).zyx", &env).unwrap(),
+        Value::numbers(&[3.0, 2.0, 1.0]).unwrap()
+    );
+}
+
+#[test]
+fn a_host_may_declare_degrees() {
+    assert_eq!(degrees("sin(90)"), 1.0);
+    assert_eq!(degrees("cos(90)"), 0.0);
+    assert_eq!(degrees("cos(180)"), -1.0);
+    assert_eq!(degrees("asin(1)"), 90.0);
+    assert_eq!(degrees("atan2(1, 0)"), 90.0);
+    assert_eq!(
+        degrees("degrees(pi)"),
+        180.0,
+        "the named conversions still convert"
+    );
+    assert!(
+        (num("sin(pi / 2)") - 1.0).abs() < 1e-15,
+        "radians stay the default"
+    );
+    let program = compile(&parse("tan(90)").unwrap(), &[], &InDegrees).unwrap();
+    assert_eq!(
+        evaluate(Arc::new(program), Vec::new(), &[])
+            .unwrap_err()
+            .kind,
+        ErrorKind::NotFinite
+    );
+}
+
+#[test]
+fn a_malformed_tuple_from_a_host_is_refused() {
+    let mixed = Value::Tuple(vec![Value::Number(1.0), Value::Text("a".into())]);
+    let env = Scope::default()
+        .with("mixed", mixed.clone())
+        .with("empty", Value::Tuple(Vec::new()));
+    assert_eq!(error("mixed + mixed", &env), ErrorKind::BadTuple);
+    assert_eq!(error("empty", &env), ErrorKind::BadTuple);
+
+    struct FiveLong;
+    impl Types for FiveLong {
+        fn ty(&self, name: &str) -> Option<Type> {
+            (name == "p").then_some(Type::Tuple(Element::Number, 5))
+        }
+    }
+    let checked = check(&parse("p").unwrap(), &[], &FiveLong);
+    assert_eq!(checked.unwrap_err().kind, ErrorKind::BadTuple);
+
+    let pair = Type::Tuple(Element::Number, 2);
+    let program = compile(
+        &parse("p").unwrap(),
+        &[Param {
+            name: "p".into(),
+            ty: pair,
+        }],
+        &(),
+    )
+    .unwrap();
+    let run = Run::new(Arc::new(program), vec![mixed], &[]);
+    assert_eq!(run.unwrap_err().kind, ErrorKind::BadTuple);
+}
+
+#[test]
+fn text_from_a_tuple_stays_under_the_limit() {
+    let env = Scope::default()
+        .with("long", Value::Text("x".repeat(TEXT_LIMIT / 2)))
+        .define("four", &[("s", Type::Text)], "text((s, s, s, s))");
+    assert_eq!(error("four(long)", &env), ErrorKind::TextTooLong);
+}

@@ -7,31 +7,157 @@ pub enum Value {
     Number(f64),
     Text(String),
     Bool(bool),
+    /// [`TUPLE_LENGTHS`] long, every component a scalar of one type. Built through
+    /// [`Value::tuple`], which holds to that.
+    Tuple(Vec<Value>),
 }
+
+/// How long a tuple may be.
+pub const TUPLE_LENGTHS: std::ops::RangeInclusive<usize> = 2..=4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Type {
     Number,
     Text,
     Bool,
+    /// The type of every component, and how many there are.
+    Tuple(Element, u8),
+}
+
+/// What a tuple may hold: a scalar type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Element {
+    Number,
+    Text,
+    Bool,
+}
+
+impl Element {
+    pub fn ty(self) -> Type {
+        match self {
+            Element::Number => Type::Number,
+            Element::Text => Type::Text,
+            Element::Bool => Type::Bool,
+        }
+    }
+
+    /// None for a tuple, which no tuple may hold.
+    pub fn of(ty: Type) -> Option<Element> {
+        match ty {
+            Type::Number => Some(Element::Number),
+            Type::Text => Some(Element::Text),
+            Type::Bool => Some(Element::Bool),
+            Type::Tuple(..) => None,
+        }
+    }
 }
 
 impl Type {
+    /// The scalar types.
     pub const ALL: [Type; 3] = [Type::Number, Type::Text, Type::Bool];
+
+    /// A tuple's element type and length.
+    pub fn tuple(self) -> Option<(Element, u8)> {
+        match self {
+            Type::Tuple(element, len) => Some((element, len)),
+            _ => None,
+        }
+    }
+
+    /// A number, or a tuple of numbers: what arithmetic takes.
+    pub fn is_numeric(self) -> bool {
+        matches!(self, Type::Number | Type::Tuple(Element::Number, _))
+    }
 }
 
 impl Value {
+    /// Panics on a tuple that [`Value::tuple`] would refuse; [`Value::is_well_formed`] says.
     pub fn ty(&self) -> Type {
         match self {
             Value::Number(_) => Type::Number,
             Value::Text(_) => Type::Text,
             Value::Bool(_) => Type::Bool,
+            Value::Tuple(components) => {
+                let element = Element::of(components[0].ty()).expect("a tuple holds scalars");
+                Type::Tuple(element, components.len() as u8)
+            }
+        }
+    }
+
+    /// None unless `components` are [`TUPLE_LENGTHS`] long and all scalars of one type.
+    pub fn tuple(components: Vec<Value>) -> Option<Value> {
+        let first = Element::of(components.first()?.ty())?;
+        let fits = TUPLE_LENGTHS.contains(&components.len())
+            && components
+                .iter()
+                .all(|c| Element::of(c.ty()) == Some(first));
+        fits.then_some(Value::Tuple(components))
+    }
+
+    /// False for a tuple that [`Value::tuple`] would refuse, which a host can build directly or
+    /// read from a file.
+    pub fn is_well_formed(&self) -> bool {
+        match self {
+            Value::Tuple(components) => Value::tuple(components.clone()).is_some(),
+            _ => true,
+        }
+    }
+
+    /// A tuple of numbers, such as a point.
+    pub fn numbers(components: &[f64]) -> Option<Value> {
+        Value::tuple(components.iter().map(|&n| Value::Number(n)).collect())
+    }
+
+    /// Each component as a number, if this is a tuple of numbers.
+    pub fn as_numbers(&self) -> Option<Vec<f64>> {
+        match self {
+            Value::Tuple(components) => components
+                .iter()
+                .map(|c| match c {
+                    Value::Number(n) => Some(*n),
+                    _ => None,
+                })
+                .collect(),
+            _ => None,
+        }
+    }
+
+    /// A stand-in of type `ty`: zero, empty text, false, or a tuple of those.
+    pub fn zero(ty: Type) -> Value {
+        match ty {
+            Type::Number => Value::Number(0.0),
+            Type::Text => Value::Text(String::new()),
+            Type::Bool => Value::Bool(false),
+            Type::Tuple(element, len) => {
+                Value::Tuple(vec![Value::zero(element.ty()); len as usize])
+            }
+        }
+    }
+
+    /// Whether every number in it is finite.
+    pub(crate) fn is_finite(&self) -> bool {
+        match self {
+            Value::Number(n) => n.is_finite(),
+            Value::Tuple(components) => components.iter().all(Value::is_finite),
+            _ => true,
         }
     }
 
     /// Keeps what the new type can hold. Lossy: undo is how to get the old value back.
     pub fn convert(&self, to: Type) -> Value {
         match (self, to) {
+            (Value::Tuple(components), Type::Tuple(element, len)) => Value::Tuple(
+                (0..len as usize)
+                    .map(|i| match components.get(i) {
+                        Some(c) => c.convert(element.ty()),
+                        None => Value::zero(element.ty()),
+                    })
+                    .collect(),
+            ),
+            (Value::Tuple(components), _) => components[0].convert(to),
+            (_, Type::Tuple(element, len)) => {
+                Value::Tuple(vec![self.convert(element.ty()); len as usize])
+            }
             (Value::Number(n), Type::Text) => Value::Text(n.to_string()),
             (Value::Number(n), Type::Bool) => Value::Bool(*n != 0.0),
             (Value::Text(t), Type::Number) => Value::Number(t.trim().parse().unwrap_or(0.0)),
@@ -52,6 +178,16 @@ impl std::fmt::Display for Value {
             Value::Number(n) => write!(f, "{n}"),
             Value::Text(t) => write!(f, "\"{}\"", t.replace('\\', "\\\\").replace('"', "\\\"")),
             Value::Bool(b) => write!(f, "{b}"),
+            Value::Tuple(components) => {
+                write!(f, "(")?;
+                for (i, c) in components.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{c}")?;
+                }
+                write!(f, ")")
+            }
         }
     }
 }
@@ -98,6 +234,26 @@ mod tests {
         assert_eq!(
             Value::Text(r#"say "hi" \ bye"#.into()).to_string(),
             r#""say \"hi\" \\ bye""#
+        );
+    }
+
+    #[test]
+    fn a_tuple_holds_two_to_four_scalars_of_one_type() {
+        let n = Value::Number;
+        assert_eq!(
+            Value::tuple(vec![n(1.0), n(2.0)]).map(|t| t.ty()),
+            Some(Type::Tuple(Element::Number, 2))
+        );
+        assert!(Value::tuple(vec![n(1.0)]).is_none());
+        assert!(Value::tuple(vec![n(1.0); 5]).is_none());
+        assert!(Value::tuple(vec![n(1.0), Value::Bool(true)]).is_none());
+        let pair = Value::numbers(&[1.0, 2.0]).unwrap();
+        assert!(Value::tuple(vec![pair.clone(), pair]).is_none());
+        assert_eq!(
+            Value::tuple(vec![n(1.5), Value::Number(-2.0)])
+                .unwrap()
+                .to_string(),
+            "(1.5, -2)"
         );
     }
 

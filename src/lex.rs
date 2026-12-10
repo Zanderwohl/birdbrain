@@ -25,6 +25,7 @@ pub(crate) enum Tok {
     LParen,
     RParen,
     Comma,
+    Dot,
     EqEq,
     Ne,
     Lt,
@@ -69,6 +70,7 @@ pub(crate) fn lex(src: &str) -> Result<Vec<Token>, Error> {
             '(' => (Tok::LParen, i + 1),
             ')' => (Tok::RParen, i + 1),
             ',' => (Tok::Comma, i + 1),
+            '.' => (Tok::Dot, i + 1),
             '=' if next == Some(b'=') => (Tok::EqEq, i + 2),
             '!' if next == Some(b'=') => (Tok::Ne, i + 2),
             '<' if next == Some(b'=') => (Tok::Le, i + 2),
@@ -184,7 +186,11 @@ mod tests {
         assert_eq!(fails("1__0"), ErrorKind::BadNumber);
         assert_eq!(fails("1_"), ErrorKind::BadNumber);
         assert_eq!(fails("1e999"), ErrorKind::BadNumber);
-        assert_eq!(fails("1."), ErrorKind::UnexpectedChar('.'));
+        assert_eq!(toks("1."), [Tok::Number(1.0), Tok::Dot]);
+        assert_eq!(
+            toks("p.xz"),
+            [Tok::Name("p".into()), Tok::Dot, Tok::Name("xz".into())]
+        );
     }
 
     #[test]
