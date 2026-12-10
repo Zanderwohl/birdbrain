@@ -1,0 +1,51 @@
+//! A small expression language and an evaluator for ordered lists of named values.
+//!
+//! An expression is a pure function over numbers, text and bools: no state, no effects, no loops,
+//! no recursion, and the same result natively and in wasm. See `docs/language.md`.
+//!
+//! An expression goes through three stages:
+//!
+//! 1. [`parse`] gives an [`Ast`], from which [`reads`] finds the names it depends on.
+//! 2. [`compile`] checks its types against an [`Env`] and gives a [`Program`].
+//! 3. A [`Run`] steps the program within a budget and may be paused between steps; [`evaluate`]
+//!    runs it to the end.
+//!
+//! A host with a list of items, some of which define names and read others, describes each as a
+//! [`Node`]. A [`Plan`] works out what each depends on and whether the order allows it, and a
+//! [`Store`] evaluates the list through the host's callback and keeps the results. See
+//! `docs/evaluation.md`.
+
+mod builtin;
+mod compile;
+mod error;
+mod evaluate;
+mod lex;
+mod parse;
+mod plan;
+mod run;
+mod value;
+
+pub use builtin::{Arity, Builtin, CONSTANTS};
+pub use compile::{Env, Param, Program, Types, check, compile};
+pub use error::{Error, ErrorKind, Expected};
+pub use evaluate::{
+    Bound, Ctx, Done, Evaluation, Finished, Inputs, Mode, Problem, Results, Scope, Store,
+};
+pub use parse::{Ast, MAX_DEPTH, Reads, names_read, parse, reads};
+pub use plan::{DuplicateKey, Node, OrderProblem, Plan, Planned, legal_range};
+pub use run::{Run, STEP_LIMIT, Status, TEXT_LIMIT, evaluate};
+pub use value::{KEYWORDS, Type, Value, is_reserved, is_valid_name};
+
+/// Whether `name` is a library function or constant.
+pub fn is_library(name: &str) -> bool {
+    plan::is_library(name)
+}
+
+#[cfg(test)]
+mod evaluate_tests;
+#[cfg(test)]
+mod tests;
+
+#[doc = include_str!("../README.md")]
+#[cfg(doctest)]
+pub struct ReadmeDoctests;

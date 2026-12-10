@@ -1,0 +1,13 @@
+[package]
+name = "birdbrain"
+description = "A small pure expression language with a resumable interpreter, and an evaluator for ordered lists of named values. No engine."
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+authors = ["Alexander Lowry"]
+readme = "README.md"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+# Math functions computed the same natively and in wasm.
+libm = "0.2.16"
