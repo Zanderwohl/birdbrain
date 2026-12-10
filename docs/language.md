@@ -22,6 +22,22 @@ expression means.
 A function Variable is called with parentheses and is never a value: `f` alone is an error, and so
 is calling a value.
 
+A name in backticks is one name whatever it holds, keywords and spaces included: `` `Main Hall` ``,
+`` `if` ``. `` `hall` `` is the same name as `hall`. `written_name` writes a name as an expression
+must, quoted only when it is not a valid plain name.
+
+## Objects
+
+A host may bind a name to an **object** (`Bound::Object`, `Env::member`, `Types::member_ty`): a set
+of members, each a value, named by a chain of `.name` and `[n]` steps (`Member`). `hall.min`,
+`route[3]` and `` mirror.hall[1].`top left` `` read members. `n` is a whole number literal, so what
+an index finds is known when the expression is checked; `route[i]` is refused.
+
+A chain resolves the longest run of steps the object has as a member, and letters after it are
+component reads: `hall.min.y` is the member `.min`, then its `y`. So a member named `x` wins over
+the component read. An object is only read for members: `hall` alone, `hall + 1`, `hall(1)` and a
+member it lacks are errors (`ObjectAsValue`, `NoMember`), and `[n]` on a value is `NotAnObject`.
+
 ## Grammar
 
 ```ebnf
@@ -38,7 +54,7 @@ sum         = product { ( "+" | "-" ) product } ;
 product     = power { ( "*" | "/" | "%" ) power } ;
 power       = unary [ "^" power ] ;               (* right-associative: 2^3^2 = 2^9 *)
 unary       = "-" unary | postfix ;               (* binds tighter than ^: -2^2 = 4 *)
-postfix     = primary { "." name } ;              (* a component: -p.x^2 = (-(p.x))^2 *)
+postfix     = primary { "." name | "[" digits "]" } ;  (* a component or member: -p.x^2 = (-(p.x))^2 *)
 
 primary     = number
             | text
@@ -49,7 +65,8 @@ primary     = number
             | "(" expr "," expr { "," expr } ")" ;  (* a tuple; (a) is grouping *)
 call        = name "(" [ expr { "," expr } ] ")" ;
 
-name        = name_start { name_char } ;          (* minus keywords *)
+name        = name_start { name_char }            (* minus keywords *)
+            | "`" { quoted_char | "\`" | "\\" } "`" ;  (* not empty; no line break *)
 name_start  = ? char::is_alphabetic ? | "_" ;
 name_char   = ? char::is_alphanumeric ? | "_" ;
 keyword     = "if" | "then" | "else" | "and" | "or" | "not" | "true" | "false" ;
@@ -62,6 +79,7 @@ digit       = "0" … "9" ;
 text        = '"' { text_char | escape } '"' ;
 text_char   = ? any char except '"' and '\' ? ;
 escape      = '\' ( '"' | '\' ) ;
+quoted_char = ? any char except '`', '\' and a line break ? ;
 ```
 
 Whitespace may come between any two tokens. An `if` is not an operand without parentheses:
@@ -157,7 +175,7 @@ owns its stack and programs, so it can be kept and stepped within a budget each 
 ## Dependencies
 
 `reads` walks the parsed tree and reports every name it reads or calls other than the arguments,
-without evaluating anything; `names_read` does the same from source text. A name in a branch never
+an object's name for each member read from it, without evaluating anything; `names_read` does the same from source text. A name in a branch never
 taken still counts. The host's inputs and library names are among them. A host checks for an input
 with `Reads::contains`, such as whether an expression reads the time. How names resolve to the items
 that define them is [evaluation.md](evaluation.md).

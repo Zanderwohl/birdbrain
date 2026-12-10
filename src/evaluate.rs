@@ -18,7 +18,7 @@ use crate::error::{Error, ErrorKind};
 use crate::parse::parse;
 use crate::plan::{OrderProblem, Plan};
 use crate::run::evaluate;
-use crate::value::{Type, Value};
+use crate::value::{Member, Type, Value};
 
 /// The host's inputs: Numbers every expression may read by name, given anew to each evaluation,
 /// such as the time. Each is a slot, numbered in the order given. Also the unit of angles.
@@ -111,20 +111,22 @@ impl Env for Inputs {
 pub enum Bound {
     Value(Value),
     Function(Arc<Program>),
+    /// Read only for its members, by their chains: `hall.min` is the member `[Name("min")]`.
+    Object(BTreeMap<Vec<Member>, Value>),
 }
 
 impl Bound {
     pub fn value(&self) -> Option<&Value> {
         match self {
             Bound::Value(value) => Some(value),
-            Bound::Function(_) => None,
+            Bound::Function(_) | Bound::Object(_) => None,
         }
     }
 
     pub fn function(&self) -> Option<&Arc<Program>> {
         match self {
             Bound::Function(program) => Some(program),
-            Bound::Value(_) => None,
+            Bound::Value(_) | Bound::Object(_) => None,
         }
     }
 }
@@ -193,6 +195,17 @@ impl Env for Scope<'_> {
     fn function(&self, name: &str) -> Option<&Arc<Program>> {
         self.bindings.get(name)?.function()
     }
+
+    fn is_object(&self, name: &str) -> bool {
+        matches!(self.bindings.get(name), Some(Bound::Object(_)))
+    }
+
+    fn member(&self, name: &str, chain: &[Member]) -> Option<&Value> {
+        match self.bindings.get(name)? {
+            Bound::Object(members) => members.get(chain),
+            _ => None,
+        }
+    }
 }
 
 impl Types for Scope<'_> {
@@ -206,6 +219,14 @@ impl Types for Scope<'_> {
 
     fn ty(&self, name: &str) -> Option<Type> {
         Some(self.bindings.get(name)?.value()?.ty())
+    }
+
+    fn is_object(&self, name: &str) -> bool {
+        Env::is_object(self, name)
+    }
+
+    fn member_ty(&self, name: &str, chain: &[Member]) -> Option<Type> {
+        Some(Env::member(self, name, chain)?.ty())
     }
 }
 

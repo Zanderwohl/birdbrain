@@ -34,7 +34,10 @@ pub use evaluate::{
 pub use parse::{Ast, MAX_DEPTH, Reads, names_read, parse, reads};
 pub use plan::{DuplicateKey, Node, OrderProblem, Plan, Planned, legal_range};
 pub use run::{Run, STEP_LIMIT, Status, TEXT_LIMIT, evaluate};
-pub use value::{Element, KEYWORDS, TUPLE_LENGTHS, Type, Value, is_reserved, is_valid_name};
+pub use value::{
+    Element, KEYWORDS, Member, TUPLE_LENGTHS, Type, Value, chain_text, is_reserved, is_valid_name,
+    written_name,
+};
 
 /// Whether `name` is a library function or constant.
 pub fn is_library(name: &str) -> bool {

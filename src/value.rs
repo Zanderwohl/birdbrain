@@ -201,6 +201,33 @@ pub fn is_reserved(name: &str) -> bool {
     KEYWORDS.contains(&name)
 }
 
+/// One step of a member read: `.name` or `[n]`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum Member {
+    Name(String),
+    Index(u32),
+}
+
+/// `name` as an expression writes it: plain when it can be, else in backticks.
+pub fn written_name(name: &str) -> String {
+    if is_valid_name(name) {
+        return name.to_string();
+    }
+    let escaped = name.replace('\\', "\\\\").replace('`', "\\`");
+    format!("`{escaped}`")
+}
+
+/// A member chain as an expression writes it after its object's name: `.min`, `[3]`, `.hall[1].min`.
+pub fn chain_text(chain: &[Member]) -> String {
+    chain
+        .iter()
+        .map(|member| match member {
+            Member::Name(name) => format!(".{}", written_name(name)),
+            Member::Index(index) => format!("[{index}]"),
+        })
+        .collect()
+}
+
 /// An identifier an expression can name without quoting.
 pub fn is_valid_name(name: &str) -> bool {
     let mut chars = name.chars();

@@ -24,6 +24,8 @@ pub(crate) enum Tok {
     Caret,
     LParen,
     RParen,
+    LBracket,
+    RBracket,
     Comma,
     Dot,
     EqEq,
@@ -54,6 +56,7 @@ pub(crate) fn lex(src: &str) -> Result<Vec<Token>, Error> {
             }
             '0'..='9' => number(src, i)?,
             '"' => text(src, i)?,
+            '`' => quoted_name(src, i)?,
             c if is_name_start(c) => {
                 let end = src[i..]
                     .char_indices()
@@ -69,6 +72,8 @@ pub(crate) fn lex(src: &str) -> Result<Vec<Token>, Error> {
             '^' => (Tok::Caret, i + 1),
             '(' => (Tok::LParen, i + 1),
             ')' => (Tok::RParen, i + 1),
+            '[' => (Tok::LBracket, i + 1),
+            ']' => (Tok::RBracket, i + 1),
             ',' => (Tok::Comma, i + 1),
             '.' => (Tok::Dot, i + 1),
             '=' if next == Some(b'=') => (Tok::EqEq, i + 2),
@@ -162,6 +167,32 @@ fn text(src: &str, start: usize) -> Result<(Tok, usize), Error> {
     Err(Error::at(ErrorKind::UnterminatedText, start..src.len()))
 }
 
+/// A name in backticks, which may hold anything but a line break: spaces, punctuation, a keyword.
+fn quoted_name(src: &str, start: usize) -> Result<(Tok, usize), Error> {
+    let mut out = String::new();
+    let mut chars = src[start + 1..]
+        .char_indices()
+        .map(|(at, c)| (start + 1 + at, c));
+    while let Some((at, c)) = chars.next() {
+        match c {
+            '`' if out.is_empty() => {
+                return Err(Error::at(ErrorKind::EmptyName, start..at + 1));
+            }
+            '`' => return Ok((Tok::Name(out), at + 1)),
+            '\\' => match chars.next() {
+                Some((_, e @ ('`' | '\\'))) => out.push(e),
+                Some((e_at, e)) => {
+                    return Err(Error::at(ErrorKind::BadEscape(e), at..e_at + e.len_utf8()));
+                }
+                None => break,
+            },
+            '\n' | '\r' => return Err(Error::at(ErrorKind::UnterminatedName, start..at)),
+            c => out.push(c),
+        }
+    }
+    Err(Error::at(ErrorKind::UnterminatedName, start..src.len()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -204,6 +235,25 @@ mod tests {
     }
 
     #[test]
+    fn quoted_names() {
+        assert_eq!(
+            toks("`Main Hall`.max"),
+            [
+                Tok::Name("Main Hall".into()),
+                Tok::Dot,
+                Tok::Name("max".into())
+            ]
+        );
+        assert_eq!(toks("`if`"), [Tok::Name("if".into())]);
+        assert_eq!(toks(r"`a\`b\\c`"), [Tok::Name(r"a`b\c".into())]);
+        assert_eq!(fails("``"), ErrorKind::EmptyName);
+        assert_eq!(fails("`open"), ErrorKind::UnterminatedName);
+        assert_eq!(fails("`two\nlines`"), ErrorKind::UnterminatedName);
+        assert_eq!(fails(r"`a\n`"), ErrorKind::BadEscape('n'));
+        assert_eq!(lex("x + `a b`").unwrap()[2].span, 4..9);
+    }
+
+    #[test]
     fn names_words_and_operators() {
         assert_eq!(
             toks("straße_2 if not"),
@@ -214,6 +264,15 @@ mod tests {
             [Tok::Le, Tok::Lt, Tok::Ge, Tok::Gt, Tok::EqEq, Tok::Ne]
         );
         assert_eq!(fails("a = b"), ErrorKind::UnexpectedChar('='));
+        assert_eq!(
+            toks("a[3]"),
+            [
+                Tok::Name("a".into()),
+                Tok::LBracket,
+                Tok::Number(3.0),
+                Tok::RBracket
+            ]
+        );
         assert_eq!(lex("  x").unwrap()[0].span, 2..3);
     }
 }

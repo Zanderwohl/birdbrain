@@ -17,6 +17,10 @@ pub struct Error {
 pub enum ErrorKind {
     UnexpectedChar(char),
     UnterminatedText,
+    /// A backtick-quoted name with no closing backtick on its line.
+    UnterminatedName,
+    /// ``` `` ```.
+    EmptyName,
     BadEscape(char),
     /// Such as `1__0`, or too large for an f64.
     BadNumber,
@@ -59,6 +63,17 @@ pub enum ErrorKind {
         name: String,
         len: u8,
     },
+    /// A member an object does not have. `member` is the chain as written, such as `hall[1].min`.
+    /// Boxed so the pair takes no more room than one `String`: every parser frame carries a
+    /// `Result` holding an `ErrorKind`, and a larger one overflowed the stack on deep nesting.
+    NoMember {
+        object: Box<str>,
+        member: Box<str>,
+    },
+    /// `[n]` on a value, which has no members.
+    NotAnObject(Type),
+    /// An object read as a value, called, or given an operator, rather than read for a member.
+    ObjectAsValue(String),
     BadParamName(String),
     DuplicateParam(String),
     /// More than a `u16` of literals or called functions, or a `u8` of arguments.
@@ -84,8 +99,11 @@ pub enum Expected {
     Else,
     CloseParen,
     CommaOrCloseParen,
-    /// A component's letters, after a `.`.
+    /// A component's letters or a member's name, after a `.`.
     Component,
+    /// A whole number, after a `[`.
+    Index,
+    CloseBracket,
     End,
 }
 

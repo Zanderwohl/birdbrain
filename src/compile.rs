@@ -11,7 +11,7 @@ use std::sync::Arc;
 use crate::builtin::{Arity, Builtin, CONSTANTS};
 use crate::error::{Error, ErrorKind};
 use crate::parse::{Ast, BinOp, Node, NodeKind};
-use crate::value::{Element, TUPLE_LENGTHS, Type, Value, is_valid_name};
+use crate::value::{Element, Member, TUPLE_LENGTHS, Type, Value, chain_text, is_valid_name};
 
 /// One argument of a function Variable.
 #[derive(Debug, Clone, PartialEq)]
@@ -42,6 +42,14 @@ pub trait Env {
     }
     fn value(&self, name: &str) -> Option<&Value>;
     fn function(&self, name: &str) -> Option<&Arc<Program>>;
+    /// Whether `name` is an object, read only for its members.
+    fn is_object(&self, _name: &str) -> bool {
+        false
+    }
+    /// The value of the object `name`'s member `chain`.
+    fn member(&self, _name: &str, _chain: &[Member]) -> Option<&Value> {
+        None
+    }
 }
 
 impl Env for () {
@@ -168,6 +176,14 @@ pub trait Types {
         Angles::Radians
     }
     fn ty(&self, name: &str) -> Option<Type>;
+    /// As [`Env::is_object`].
+    fn is_object(&self, _name: &str) -> bool {
+        false
+    }
+    /// The type of the object `name`'s member `chain`.
+    fn member_ty(&self, _name: &str, _chain: &[Member]) -> Option<Type> {
+        None
+    }
 }
 
 impl Types for () {
@@ -220,12 +236,27 @@ impl<T: Types> Env for StandIns<'_, T> {
 
     fn value(&self, name: &str) -> Option<&Value> {
         let ty = self.types.ty(name)?;
-        let found = self.values.iter().find(|value| value.ty() == ty);
-        Some(found.unwrap_or(&self.bad))
+        Some(self.stand_in(ty))
     }
 
     fn function(&self, _: &str) -> Option<&Arc<Program>> {
         None
+    }
+
+    fn is_object(&self, name: &str) -> bool {
+        self.types.is_object(name)
+    }
+
+    fn member(&self, name: &str, chain: &[Member]) -> Option<&Value> {
+        let ty = self.types.member_ty(name, chain)?;
+        Some(self.stand_in(ty))
+    }
+}
+
+impl<T> StandIns<'_, T> {
+    fn stand_in(&self, ty: Type) -> &Value {
+        let found = self.values.iter().find(|value| value.ty() == ty);
+        found.unwrap_or(&self.bad)
     }
 }
 
@@ -271,7 +302,14 @@ impl<E: Env> Compiler<'_, E> {
             NodeKind::Name(name) => self.name(name, node),
             NodeKind::Call { name, args } => self.call(name, args, node),
             NodeKind::Tuple(items) => self.tuple(items, node),
+            NodeKind::Component(..) | NodeKind::Index(..) if self.object_root(node).is_some() => {
+                self.member(node)
+            }
             NodeKind::Component(inner, letters) => self.component(inner, letters, node),
+            NodeKind::Index(inner, _) => {
+                let found = self.node(inner)?;
+                Err(Error::at(ErrorKind::NotAnObject(found), node.span.clone()))
+            }
             NodeKind::Neg(a) => {
                 let found = self.node(a)?;
                 if !found.is_numeric() {
@@ -330,8 +368,76 @@ impl<E: Env> Compiler<'_, E> {
         Ok(Type::Tuple(element, items.len() as u8))
     }
 
+    /// The object a chain of `.name` and `[n]` reads from, if its root names one that no argument or
+    /// input hides.
+    fn object_root<'n>(&self, mut node: &'n Node) -> Option<&'n str> {
+        loop {
+            match &node.kind {
+                NodeKind::Component(inner, _) | NodeKind::Index(inner, _) => node = inner,
+                NodeKind::Name(name) => {
+                    let hidden = self.params.iter().any(|p| p.name == *name)
+                        || self.env.input(name).is_some();
+                    return (!hidden && self.env.is_object(name)).then_some(name.as_str());
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    /// The longest chain the object has as a member, then the letters after it as component reads.
+    /// Kept out of `node`'s frame, which recurses once per level of the tree.
+    #[inline(never)]
+    fn member(&mut self, node: &Node) -> Result<Type, Error> {
+        let mut steps: Vec<(Member, &Node)> = Vec::new();
+        let mut at = node;
+        let object = loop {
+            match &at.kind {
+                NodeKind::Component(inner, name) => {
+                    steps.push((Member::Name(name.clone()), at));
+                    at = inner;
+                }
+                NodeKind::Index(inner, index) => {
+                    steps.push((Member::Index(*index), at));
+                    at = inner;
+                }
+                NodeKind::Name(name) => break name.as_str(),
+                _ => unreachable!("object_root found a name"),
+            }
+        };
+        steps.reverse();
+        let chain: Vec<Member> = steps.iter().map(|(member, _)| member.clone()).collect();
+        let Some((length, value)) = (1..=chain.len())
+            .rev()
+            .find_map(|length| Some((length, self.env.member(object, &chain[..length])?.clone())))
+        else {
+            let kind = ErrorKind::NoMember {
+                object: object.into(),
+                member: chain_text(&chain).into(),
+            };
+            return Err(Error::at(kind, node.span.clone()));
+        };
+        let mut found = self.push(value, steps[length - 1].1)?;
+        for (member, step) in &steps[length..] {
+            found = match member {
+                Member::Name(letters) => self.swizzle(found, letters, step)?,
+                Member::Index(_) => {
+                    let kind = ErrorKind::NoMember {
+                        object: object.into(),
+                        member: chain_text(&chain).into(),
+                    };
+                    return Err(Error::at(kind, step.span.clone()));
+                }
+            };
+        }
+        Ok(found)
+    }
+
     fn component(&mut self, inner: &Node, letters: &str, node: &Node) -> Result<Type, Error> {
         let found = self.node(inner)?;
+        self.swizzle(found, letters, node)
+    }
+
+    fn swizzle(&mut self, found: Type, letters: &str, node: &Node) -> Result<Type, Error> {
         let Some((element, len)) = found.tuple() else {
             return Err(Error::at(ErrorKind::NotATuple(found), node.span.clone()));
         };
@@ -371,6 +477,12 @@ impl<E: Env> Compiler<'_, E> {
         if let Some(value) = self.env.value(name) {
             return self.push(value.clone(), node);
         }
+        if self.env.is_object(name) {
+            return Err(Error::at(
+                ErrorKind::ObjectAsValue(name.to_string()),
+                node.span.clone(),
+            ));
+        }
         if self.env.function(name).is_some() || Builtin::named(name).is_some() {
             return Err(Error::at(
                 ErrorKind::NotCalled(name.to_string()),
@@ -395,6 +507,12 @@ impl<E: Env> Compiler<'_, E> {
         }
         if self.env.value(name).is_some() {
             return Err(not_a_function());
+        }
+        if self.env.is_object(name) {
+            return Err(Error::at(
+                ErrorKind::ObjectAsValue(name.to_string()),
+                span(),
+            ));
         }
         if let Some(f) = self.env.function(name) {
             let f = f.clone();

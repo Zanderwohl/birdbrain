@@ -37,8 +37,10 @@ pub(crate) enum NodeKind {
         args: Vec<Node>,
     },
     Tuple(Vec<Node>),
-    /// `.x`, or several letters for a tuple of those components.
+    /// `.x`, or several letters for a tuple of those components; or a member of an object.
     Component(Box<Node>, String),
+    /// `[n]`, a member of an object.
+    Index(Box<Node>, u32),
     Neg(Box<Node>),
     Not(Box<Node>),
     Binary(BinOp, Box<Node>, Box<Node>),
@@ -93,7 +95,9 @@ fn node(kind: NodeKind, span: Range<usize>) -> Result<Node, Error> {
         NodeKind::Call { args, .. } | NodeKind::Tuple(args) => {
             args.iter().map(|a| a.height).max().unwrap_or(0)
         }
-        NodeKind::Neg(a) | NodeKind::Not(a) | NodeKind::Component(a, _) => a.height,
+        NodeKind::Neg(a) | NodeKind::Not(a) | NodeKind::Component(a, _) | NodeKind::Index(a, _) => {
+            a.height
+        }
         NodeKind::Binary(_, a, b) => a.height.max(b.height),
         NodeKind::If(a, b, c) => a.height.max(b.height).max(c.height),
     };
@@ -241,23 +245,48 @@ impl Parser {
         node(NodeKind::Neg(Box::new(inner)), span)
     }
 
-    /// `primary { "." name }`, binding tighter than unary minus and `^`. Called after `primary`
-    /// returns rather than around it, so nesting costs no extra stack frame.
+    /// `primary { "." name | "[" whole number "]" }`, binding tighter than unary minus and `^`.
+    /// Called after `primary` returns rather than around it, so nesting costs no extra stack frame.
     #[inline(never)]
     fn components(&mut self, mut inner: Node) -> Result<Node, Error> {
-        while self.peek() == Some(&Tok::Dot) {
-            self.bump();
-            let Some(Tok::Name(name)) = self.peek().cloned() else {
-                return Err(Error::at(
-                    ErrorKind::Expected(Expected::Component),
-                    self.here(),
-                ));
-            };
-            let end = self.bump().end;
-            let span = inner.span.start..end;
-            inner = node(NodeKind::Component(Box::new(inner), name), span)?;
+        loop {
+            match self.peek() {
+                Some(Tok::Dot) => {
+                    self.bump();
+                    let Some(Tok::Name(name)) = self.peek().cloned() else {
+                        return Err(Error::at(
+                            ErrorKind::Expected(Expected::Component),
+                            self.here(),
+                        ));
+                    };
+                    let end = self.bump().end;
+                    let span = inner.span.start..end;
+                    inner = node(NodeKind::Component(Box::new(inner), name), span)?;
+                }
+                Some(Tok::LBracket) => {
+                    self.bump();
+                    // A literal only: what an index finds must be known before anything runs.
+                    let index = match self.peek() {
+                        Some(&Tok::Number(n))
+                            if n.fract() == 0.0 && (0.0..=u32::MAX as f64).contains(&n) =>
+                        {
+                            n as u32
+                        }
+                        _ => {
+                            return Err(Error::at(
+                                ErrorKind::Expected(Expected::Index),
+                                self.here(),
+                            ));
+                        }
+                    };
+                    self.bump();
+                    let close = self.expect(Tok::RBracket, Expected::CloseBracket)?;
+                    let span = inner.span.start..close.end;
+                    inner = node(NodeKind::Index(Box::new(inner), index), span)?;
+                }
+                _ => return Ok(inner),
+            }
         }
-        Ok(inner)
     }
 
     fn primary(&mut self) -> Result<Node, Error> {
@@ -404,7 +433,9 @@ fn collect(node: &Node, params: &[Param], out: &mut Reads) {
                 collect(a, params, out);
             }
         }
-        NodeKind::Neg(a) | NodeKind::Not(a) | NodeKind::Component(a, _) => collect(a, params, out),
+        NodeKind::Neg(a) | NodeKind::Not(a) | NodeKind::Component(a, _) | NodeKind::Index(a, _) => {
+            collect(a, params, out)
+        }
         NodeKind::Binary(_, a, b) => {
             collect(a, params, out);
             collect(b, params, out);
@@ -439,6 +470,7 @@ mod tests {
                     format!("<{}>", items.join(", "))
                 }
                 NodeKind::Component(a, name) => format!("{}.{name}", show(a)),
+                NodeKind::Index(a, index) => format!("{}[{index}]", show(a)),
                 NodeKind::Neg(a) => format!("(-{})", show(a)),
                 NodeKind::Not(a) => format!("(not {})", show(a)),
                 NodeKind::Binary(op, a, b) => format!("({} {op:?} {})", show(a), show(b)),
@@ -450,6 +482,13 @@ mod tests {
 
     fn fails(src: &str) -> Error {
         parse(src).unwrap_err()
+    }
+
+    #[test]
+    fn member_chains_bind_tighter_than_minus_and_power() {
+        assert_eq!(shape("-route[3].y^2"), "((-route[3].y) Pow 2)");
+        assert_eq!(shape("`Main Hall`.max"), "Main Hall.max");
+        assert_eq!(shape("m.hall[1].min.x"), "m.hall[1].min.x");
     }
 
     #[test]

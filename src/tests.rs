@@ -759,3 +759,195 @@ fn text_from_a_tuple_stays_under_the_limit() {
         .define("four", &[("s", Type::Text)], "text((s, s, s, s))");
     assert_eq!(error("four(long)", &env), ErrorKind::TextTooLong);
 }
+
+mod objects {
+    use std::collections::BTreeMap;
+
+    use crate::*;
+
+    fn name(text: &str) -> Member {
+        Member::Name(text.into())
+    }
+
+    fn point(x: f64, y: f64, z: f64) -> Value {
+        Value::tuple(vec![Value::Number(x), Value::Number(y), Value::Number(z)]).unwrap()
+    }
+
+    /// `hall` with `min`, `max` and a member named `x`; `Main Hall` with `max`; `route` with nodes 3
+    /// and 7; `mirror` with `hall[1].min`; and the plain value `story`.
+    fn bindings() -> BTreeMap<String, Bound> {
+        let hall = BTreeMap::from([
+            (vec![name("min")], point(0.0, 0.0, 0.0)),
+            (vec![name("max")], point(4.0, 3.0, 8.0)),
+            (vec![name("x")], Value::Number(9.0)),
+        ]);
+        let route = BTreeMap::from([
+            (vec![Member::Index(3)], point(1.0, 0.0, 1.0)),
+            (vec![Member::Index(7)], point(2.0, 0.0, 5.0)),
+        ]);
+        let mirror = BTreeMap::from([(
+            vec![name("hall"), Member::Index(1), name("min")],
+            point(-4.0, 0.0, 0.0),
+        )]);
+        BTreeMap::from([
+            ("hall".to_string(), Bound::Object(hall)),
+            (
+                "Main Hall".to_string(),
+                Bound::Object(BTreeMap::from([(vec![name("max")], point(1.0, 2.0, 3.0))])),
+            ),
+            ("route".to_string(), Bound::Object(route)),
+            ("mirror".to_string(), Bound::Object(mirror)),
+            ("story".to_string(), Bound::Value(Value::Number(4.0))),
+        ])
+    }
+
+    fn value(source: &str) -> Result<Value, ErrorKind> {
+        let inputs = Inputs::default();
+        let bindings = bindings();
+        Scope::new(&inputs, &bindings)
+            .value(source)
+            .map_err(|error| error.kind)
+    }
+
+    fn checked(source: &str) -> Result<Type, ErrorKind> {
+        let inputs = Inputs::default();
+        let bindings = bindings();
+        check(
+            &parse(source).map_err(|e| e.kind)?,
+            &[],
+            &Scope::new(&inputs, &bindings),
+        )
+        .map_err(|e| e.kind)
+    }
+
+    #[test]
+    fn a_member_is_read_by_name_index_and_chain() {
+        assert_eq!(value("hall.max"), Ok(point(4.0, 3.0, 8.0)));
+        assert_eq!(value("route[7]"), Ok(point(2.0, 0.0, 5.0)));
+        assert_eq!(value("mirror.hall[1].min"), Ok(point(-4.0, 0.0, 0.0)));
+        assert_eq!(value("`Main Hall`.max"), Ok(point(1.0, 2.0, 3.0)));
+        assert_eq!(value("`hall`.max"), Ok(point(4.0, 3.0, 8.0)));
+    }
+
+    #[test]
+    fn letters_after_the_longest_member_are_component_reads() {
+        assert_eq!(value("hall.max.y"), Ok(Value::Number(3.0)));
+        assert_eq!(
+            value("route[3].xz + (0, story)"),
+            Ok(Value::tuple(vec![Value::Number(1.0), Value::Number(5.0)]).unwrap())
+        );
+        assert_eq!(
+            value("hall.x"),
+            Ok(Value::Number(9.0)),
+            "a member named x wins over a component read"
+        );
+        assert_eq!(value("mirror.hall[1].min.x"), Ok(Value::Number(-4.0)));
+    }
+
+    #[test]
+    fn checking_agrees_with_compiling() {
+        assert_eq!(checked("hall.max.y"), Ok(Type::Number));
+        assert_eq!(checked("route[3]"), Ok(Type::Tuple(Element::Number, 3)));
+        assert_eq!(
+            checked("hall.nope"),
+            Err(ErrorKind::NoMember {
+                object: "hall".into(),
+                member: ".nope".into()
+            })
+        );
+    }
+
+    #[test]
+    fn an_object_is_only_read_for_its_members() {
+        assert_eq!(value("hall"), Err(ErrorKind::ObjectAsValue("hall".into())));
+        assert_eq!(
+            value("hall + 1"),
+            Err(ErrorKind::ObjectAsValue("hall".into()))
+        );
+        assert_eq!(
+            value("hall(1)"),
+            Err(ErrorKind::ObjectAsValue("hall".into()))
+        );
+        assert_eq!(
+            value("route[4]"),
+            Err(ErrorKind::NoMember {
+                object: "route".into(),
+                member: "[4]".into()
+            })
+        );
+        assert_eq!(
+            value("mirror.hall[2].min"),
+            Err(ErrorKind::NoMember {
+                object: "mirror".into(),
+                member: ".hall[2].min".into()
+            })
+        );
+        assert_eq!(
+            value("hall.max[0]"),
+            Err(ErrorKind::NoMember {
+                object: "hall".into(),
+                member: ".max[0]".into()
+            })
+        );
+        assert_eq!(
+            value("hall.max.q"),
+            Err(ErrorKind::NoComponent {
+                name: "q".into(),
+                len: 3
+            })
+        );
+    }
+
+    #[test]
+    fn an_index_is_a_whole_number_literal_on_an_object() {
+        assert_eq!(value("story[0]"), Err(ErrorKind::NotAnObject(Type::Number)));
+        assert_eq!(
+            value("(1, 2)[0]"),
+            Err(ErrorKind::NotAnObject(Type::Tuple(Element::Number, 2)))
+        );
+        assert_eq!(
+            parse("route[1.5]").unwrap_err().kind,
+            ErrorKind::Expected(Expected::Index)
+        );
+        assert_eq!(
+            parse("route[story]").unwrap_err().kind,
+            ErrorKind::Expected(Expected::Index)
+        );
+        assert_eq!(
+            parse("route[3").unwrap_err().kind,
+            ErrorKind::Expected(Expected::CloseBracket)
+        );
+    }
+
+    #[test]
+    fn a_reader_of_a_member_reads_the_object() {
+        assert_eq!(
+            names_read("mirror.hall[1].min.x + `Main Hall`.max.y", &[]),
+            ["Main Hall", "mirror"].map(String::from).into()
+        );
+    }
+
+    #[test]
+    fn a_name_is_written_quoted_only_when_it_must_be() {
+        assert_eq!(written_name("hall"), "hall");
+        assert_eq!(written_name("Main Hall"), "`Main Hall`");
+        assert_eq!(written_name("if"), "`if`");
+        assert_eq!(written_name("a`b\\c"), r"`a\`b\\c`");
+        assert_eq!(
+            chain_text(&[
+                Member::Name("hall".into()),
+                Member::Index(1),
+                Member::Name("top left".into())
+            ]),
+            ".hall[1].`top left`"
+        );
+        for name in ["Main Hall", "if", "a`b\\c", "spawn (red)"] {
+            let source = format!("{}.max", written_name(name));
+            assert_eq!(
+                names_read(&source, &[]),
+                [name.to_string()].into(),
+                "{source}"
+            );
+        }
+    }
+}
