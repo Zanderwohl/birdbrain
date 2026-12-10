@@ -412,6 +412,26 @@ pub fn names_read(source: &str, params: &[Param]) -> BTreeSet<String> {
         .unwrap_or_default()
 }
 
+/// `source` with every read of the name `old` written as `new`, quoted if it needs quotes. A name
+/// after a dot is a member and a parameter is local, so neither is rewritten. `None` if `source`
+/// does not lex or reads no `old`.
+pub fn rename(source: &str, old: &str, new: &str, params: &[Param]) -> Option<String> {
+    let tokens = lex(source).ok()?;
+    let mut out = String::with_capacity(source.len());
+    let mut copied = 0;
+    for (at, token) in tokens.iter().enumerate() {
+        let Tok::Name(name) = &token.tok else { continue };
+        let member = at > 0 && tokens[at - 1].tok == Tok::Dot;
+        if name != old || member || params.iter().any(|p| p.name == *name) {
+            continue;
+        }
+        out.push_str(&source[copied..token.span.start]);
+        out.push_str(&crate::value::written_name(new));
+        copied = token.span.end;
+    }
+    (copied > 0).then(|| out + &source[copied..])
+}
+
 fn collect(node: &Node, params: &[Param], out: &mut Reads) {
     let mut name = |name: &str| {
         if params.iter().any(|p| p.name == name) {

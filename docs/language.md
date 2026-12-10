@@ -179,3 +179,7 @@ an object's name for each member read from it, without evaluating anything; `nam
 taken still counts. The host's inputs and library names are among them. A host checks for an input
 with `Reads::contains`, such as whether an expression reads the time. How names resolve to the items
 that define them is [evaluation.md](evaluation.md).
+
+`rename` rewrites the reads of one name in source text, so a host can rename an item and keep what
+reads it. It works on tokens: a member after a dot and a parameter are left alone, and the new name
+is quoted when it needs to be.

@@ -765,6 +765,17 @@ mod objects {
 
     use crate::*;
 
+    /// Fails if a rename rewrites a member, a parameter or a longer name, or forgets to quote.
+    #[test]
+    fn rename_rewrites_reads_of_the_name_only() {
+        let x = [Param { name: "x".into(), ty: Type::Number }];
+        assert_eq!(rename("hall.min + hall2.hall * x", "hall", "Main Hall", &[]).as_deref(), Some("`Main Hall`.min + hall2.hall * x"));
+        assert_eq!(rename("`Main Hall`[2].max", "Main Hall", "hall", &[]).as_deref(), Some("hall[2].max"));
+        assert_eq!(rename("x + y", "x", "z", &x), None);
+        assert_eq!(rename("a.hall", "hall", "b", &[]), None);
+        assert_eq!(rename("\"hall\"", "hall", "b", &[]), None);
+    }
+
     fn name(text: &str) -> Member {
         Member::Name(text.into())
     }
