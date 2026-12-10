@@ -31,7 +31,7 @@ pub use error::{Error, ErrorKind, Expected};
 pub use evaluate::{
     Bound, Ctx, Done, Evaluation, Finished, Host, Inputs, Mode, Problem, Results, Scope, Store,
 };
-pub use parse::{Ast, MAX_DEPTH, Reads, names_read, parse, reads, rename};
+pub use parse::{Ast, MAX_DEPTH, Reads, names_read, parse, reads, rename, rename_member};
 pub use plan::{DuplicateKey, Node, OrderProblem, Plan, Planned, legal_range};
 pub use run::{Run, STEP_LIMIT, Status, TEXT_LIMIT, evaluate};
 pub use value::{

@@ -774,6 +774,8 @@ mod objects {
         assert_eq!(rename("x + y", "x", "z", &x), None);
         assert_eq!(rename("a.hall", "hall", "b", &[]), None);
         assert_eq!(rename("\"hall\"", "hall", "b", &[]), None);
+        assert_eq!(rename_member("m.hall[1].min + hall.x", "m", "hall", "Main Hall").as_deref(), Some("m.`Main Hall`[1].min + hall.x"));
+        assert_eq!(rename_member("n.hall", "m", "hall", "b"), None);
     }
 
     fn name(text: &str) -> Member {

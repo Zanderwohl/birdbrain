@@ -182,4 +182,5 @@ that define them is [evaluation.md](evaluation.md).
 
 `rename` rewrites the reads of one name in source text, so a host can rename an item and keep what
 reads it. It works on tokens: a member after a dot and a parameter are left alone, and the new name
-is quoted when it needs to be.
+is quoted when it needs to be. `rename_member` does the same for one member of one object,
+`object.old`.

@@ -432,6 +432,25 @@ pub fn rename(source: &str, old: &str, new: &str, params: &[Param]) -> Option<St
     (copied > 0).then(|| out + &source[copied..])
 }
 
+/// `source` with the member `old` of the object `object`, as in `object.old`, written as `new`.
+/// `None` if `source` does not lex or reads no such member.
+pub fn rename_member(source: &str, object: &str, old: &str, new: &str) -> Option<String> {
+    let tokens = lex(source).ok()?;
+    let mut out = String::with_capacity(source.len());
+    let mut copied = 0;
+    for window in tokens.windows(3) {
+        let [root, dot, member] = window else { continue };
+        let root_named = matches!(&root.tok, Tok::Name(name) if name == object);
+        if !root_named || dot.tok != Tok::Dot || !matches!(&member.tok, Tok::Name(name) if name == old) {
+            continue;
+        }
+        out.push_str(&source[copied..member.span.start]);
+        out.push_str(&crate::value::written_name(new));
+        copied = member.span.end;
+    }
+    (copied > 0).then(|| out + &source[copied..])
+}
+
 fn collect(node: &Node, params: &[Param], out: &mut Reads) {
     let mut name = |name: &str| {
         if params.iter().any(|p| p.name == name) {
