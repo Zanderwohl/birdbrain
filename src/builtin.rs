@@ -46,6 +46,10 @@ pub enum Builtin {
     Distance,
     Dot,
     Cross,
+    Random,
+    RandomCircle,
+    RandomNormal,
+    RandomNormal2d,
     /// `sin`, `cos` and `tan` of an angle in degrees. Never named: the compiler puts one in place
     /// of the radian function when its host declares degrees.
     SinDegrees,
@@ -57,6 +61,8 @@ pub enum Builtin {
 pub enum Arity {
     Exactly(u8),
     AtLeast(u8),
+    /// From the first to the second, both included.
+    Between(u8, u8),
 }
 
 impl Arity {
@@ -64,6 +70,7 @@ impl Arity {
         match self {
             Arity::Exactly(k) => n == k as usize,
             Arity::AtLeast(k) => n >= k as usize,
+            Arity::Between(lo, hi) => (lo as usize..=hi as usize).contains(&n),
         }
     }
 }
@@ -73,7 +80,7 @@ pub const CONSTANTS: [(&str, f64); 1] = [("pi", std::f64::consts::PI)];
 
 impl Builtin {
     /// Every function an expression can name.
-    pub const ALL: [Builtin; 39] = [
+    pub const ALL: [Builtin; 43] = [
         Builtin::Abs,
         Builtin::Sign,
         Builtin::Floor,
@@ -113,6 +120,10 @@ impl Builtin {
         Builtin::Distance,
         Builtin::Dot,
         Builtin::Cross,
+        Builtin::Random,
+        Builtin::RandomCircle,
+        Builtin::RandomNormal,
+        Builtin::RandomNormal2d,
     ];
 
     pub fn name(self) -> &'static str {
@@ -156,6 +167,10 @@ impl Builtin {
             Builtin::Distance => "distance",
             Builtin::Dot => "dot",
             Builtin::Cross => "cross",
+            Builtin::Random => "random",
+            Builtin::RandomCircle => "random_circle",
+            Builtin::RandomNormal => "random_normal",
+            Builtin::RandomNormal2d => "random_normal_2d",
         }
     }
 
@@ -166,6 +181,7 @@ impl Builtin {
     pub fn arity(self) -> Arity {
         match self {
             Builtin::Min | Builtin::Max => Arity::AtLeast(1),
+            Builtin::Random | Builtin::RandomNormal | Builtin::RandomNormal2d => Arity::Between(1, 2),
             Builtin::Clamp | Builtin::Lerp | Builtin::InverseLerp | Builtin::Smoothstep => {
                 Arity::Exactly(3)
             }
@@ -237,6 +253,20 @@ impl Builtin {
                 same(1, 0)?;
                 Ok(Type::Number)
             }
+            Builtin::RandomCircle => match args[0] {
+                Type::Number => Ok(Type::Tuple(Element::Number, 2)),
+                _ => Err(wrong(0, Type::Number)),
+            },
+            Builtin::RandomNormal2d => {
+                let two = Type::Tuple(Element::Number, 2);
+                if args.len() == 2 && args[0] != two {
+                    return Err(wrong(0, two));
+                }
+                match args[args.len() - 1] {
+                    Type::Number => Ok(two),
+                    _ => Err(wrong(args.len() - 1, Type::Number)),
+                }
+            }
             Builtin::Cross => {
                 let three = Type::Tuple(Element::Number, 3);
                 match args.iter().position(|&ty| ty != three) {
@@ -258,6 +288,16 @@ impl Builtin {
             Builtin::Cos => Builtin::CosDegrees,
             Builtin::Tan => Builtin::TanDegrees,
             other => other,
+        }
+    }
+
+    /// How many numbers it takes from the host's [`crate::Random`] each time it is called. Fixed,
+    /// so a program draws the same count whatever the numbers are.
+    pub(crate) fn draws(self) -> usize {
+        match self {
+            Builtin::Random => 1,
+            Builtin::RandomCircle | Builtin::RandomNormal | Builtin::RandomNormal2d => 2,
+            _ => 0,
         }
     }
 
@@ -381,6 +421,55 @@ pub(crate) fn apply(b: Builtin, args: &[Value]) -> Value {
         }
         _ => unreachable!("{} is applied above", b.name()),
     })
+}
+
+/// Applies a function that draws, given `draws` numbers in [0, 1) from the host, as many as
+/// [`Builtin::draws`] says.
+pub(crate) fn apply_random(b: Builtin, args: &[Value], draws: &[f64]) -> Value {
+    let x = |i: usize| match args[i] {
+        Value::Number(n) => n,
+        _ => unreachable!("the checker gives {} a number here", b.name()),
+    };
+    let pair = |x: f64, y: f64| Value::Tuple(vec![Value::Number(x), Value::Number(y)]);
+    // Box-Muller. `1 - u` lies in (0, 1], so the log is finite.
+    let normal = || {
+        let r = libm::sqrt(-2.0 * libm::log(1.0 - draws[0]));
+        let turn = 2.0 * std::f64::consts::PI * draws[1];
+        (r * libm::cos(turn), r * libm::sin(turn))
+    };
+    match b {
+        Builtin::Random => match args.len() {
+            1 => Value::Number(draws[0] * x(0)),
+            _ => Value::Number(x(0) + (x(1) - x(0)) * draws[0]),
+        },
+        Builtin::RandomCircle => {
+            // The root spreads the radius so that equal areas are equally likely.
+            let r = libm::sqrt(draws[0]) * x(0);
+            let turn = 2.0 * std::f64::consts::PI * draws[1];
+            pair(r * libm::cos(turn), r * libm::sin(turn))
+        }
+        Builtin::RandomNormal => {
+            let (mean, sd) = match args.len() {
+                1 => (0.0, x(0)),
+                _ => (x(0), x(1)),
+            };
+            Value::Number(mean + sd * normal().0)
+        }
+        Builtin::RandomNormal2d => {
+            let (center, sd) = match args.len() {
+                1 => ((0.0, 0.0), x(0)),
+                _ => {
+                    let c = args[0]
+                        .as_numbers()
+                        .unwrap_or_else(|| unreachable!("the checker gives a center of two numbers"));
+                    ((c[0], c[1]), x(1))
+                }
+            };
+            let (dx, dy) = normal();
+            pair(center.0 + sd * dx, center.1 + sd * dy)
+        }
+        _ => unreachable!("{} draws nothing", b.name()),
+    }
 }
 
 /// Text as it is, and a tuple's components each by the same rule: `(a, b)`, not `("a", "b")`.

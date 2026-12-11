@@ -90,6 +90,10 @@ pub enum ErrorKind {
     TooManySteps,
     /// Joined text grew past [`crate::TEXT_LIMIT`] bytes.
     TextTooLong,
+    /// A random function ran with no [`crate::Random`] to draw from.
+    NoRandom,
+    /// The host's [`crate::Random`] gave a number outside [0, 1).
+    BadRandom,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

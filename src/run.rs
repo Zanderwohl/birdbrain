@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use crate::builtin::{Arity, apply};
+use crate::builtin::{Arity, apply, apply_random};
 use crate::compile::{Op, Program, swizzle};
 use crate::error::{Error, ErrorKind};
 use crate::value::Value;
@@ -18,6 +18,31 @@ pub const STEP_LIMIT: u64 = 10_000_000;
 
 /// The most bytes joined text may hold, for the same doubling reason as [`STEP_LIMIT`].
 pub const TEXT_LIMIT: usize = 64 * 1024;
+
+/// Where a run's random functions take their numbers from, in the order the program calls them:
+/// each `next` is in [0, 1). The host decides the sequence, so it can make one that every machine
+/// repeats, or one that only it knows.
+///
+/// Both branches of an `if` run, so a draw in the branch not taken is still taken from the
+/// sequence. The count depends only on the program, never on the numbers drawn.
+pub trait Random {
+    /// `None` when there is nothing to draw from.
+    fn next(&mut self) -> Option<f64>;
+}
+
+impl<F: FnMut() -> f64> Random for F {
+    fn next(&mut self) -> Option<f64> {
+        Some(self())
+    }
+}
+
+struct NoRandom;
+
+impl Random for NoRandom {
+    fn next(&mut self) -> Option<f64> {
+        None
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Status {
@@ -86,8 +111,14 @@ impl Run {
         self.steps
     }
 
-    /// Runs at most `budget` ops. Once the run has finished, gives the same outcome again.
+    /// Runs at most `budget` ops. Once the run has finished, gives the same outcome again. A
+    /// random function fails with [`ErrorKind::NoRandom`]; see [`Run::step_with`].
     pub fn step(&mut self, budget: u64) -> Result<Status, Error> {
+        self.step_with(budget, &mut NoRandom)
+    }
+
+    /// As [`Run::step`], with random functions drawing from `random`.
+    pub fn step_with(&mut self, budget: u64, random: &mut dyn Random) -> Result<Status, Error> {
         for _ in 0..budget {
             if let Some(outcome) = &self.outcome {
                 return outcome.clone().map(Status::Done);
@@ -97,7 +128,7 @@ impl Run {
                 self.outcome = Some(Err(Error::run(ErrorKind::TooManySteps)));
                 continue;
             }
-            if let Err(e) = self.op() {
+            if let Err(e) = self.op(random) {
                 self.outcome = Some(Err(e));
             }
         }
@@ -108,7 +139,7 @@ impl Run {
     }
 
     /// Runs one op, or returns from the current frame if its ops are spent.
-    fn op(&mut self) -> Result<(), Error> {
+    fn op(&mut self, random: &mut dyn Random) -> Result<(), Error> {
         let frame = self
             .frames
             .last_mut()
@@ -196,6 +227,20 @@ impl Run {
                 let chosen = if boolean(stack) { then } else { other };
                 stack.push(chosen);
             }
+            Op::Call(b, n) if b.draws() > 0 => {
+                let mut draws = [0.0; 2];
+                for draw in &mut draws[..b.draws()] {
+                    let value = random.next().ok_or(Error::run(ErrorKind::NoRandom))?;
+                    if !(0.0..1.0).contains(&value) {
+                        return Err(Error::run(ErrorKind::BadRandom));
+                    }
+                    *draw = value;
+                }
+                let from = stack.len() - n as usize;
+                let value = apply_random(b, &stack[from..], &draws);
+                stack.truncate(from);
+                stack.push(value);
+            }
             Op::Call(b, n) => {
                 let from = stack.len() - n as usize;
                 let value = apply(b, &stack[from..]);
@@ -220,7 +265,17 @@ impl Run {
 }
 
 pub fn evaluate(program: Arc<Program>, args: Vec<Value>, inputs: &[f64]) -> Result<Value, Error> {
-    match Run::new(program, args, inputs)?.step(u64::MAX)? {
+    evaluate_with(program, args, inputs, &mut NoRandom)
+}
+
+/// As [`evaluate`], with random functions drawing from `random`.
+pub fn evaluate_with(
+    program: Arc<Program>,
+    args: Vec<Value>,
+    inputs: &[f64],
+    random: &mut dyn Random,
+) -> Result<Value, Error> {
+    match Run::new(program, args, inputs)?.step_with(u64::MAX, random)? {
         Status::Done(value) => Ok(value),
         Status::Paused => unreachable!("a run stops at STEP_LIMIT, below u64::MAX"),
     }

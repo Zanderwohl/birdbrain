@@ -964,3 +964,61 @@ mod objects {
         }
     }
 }
+
+/// A source that gives `values` in turn, and counts what it gave.
+fn drawing(src: &str, values: &[f64]) -> (Result<Value, Error>, usize) {
+    let mut given = 0;
+    let mut source = || {
+        let value = values[given % values.len()];
+        given += 1;
+        value
+    };
+    let result = evaluate_with(program(src, &Scope::default()).unwrap(), Vec::new(), INPUTS, &mut source);
+    (result, given)
+}
+
+fn drawn(src: &str, values: &[f64]) -> Value {
+    drawing(src, values).0.unwrap()
+}
+
+#[test]
+fn random_functions_draw_from_the_host() {
+    assert_eq!(drawn("random(10)", &[0.25]), Value::Number(2.5));
+    assert_eq!(drawn("random(4, 8)", &[0.5]), Value::Number(6.0));
+    // The root puts a quarter of the draws inside half the radius.
+    let circle = numbers_drawn("random_circle(2)", &[0.25, 0.25]);
+    assert!(circle[0].abs() < 1e-12 && (circle[1] - 1.0).abs() < 1e-12, "{circle:?}");
+    // u = 1 - e^-0.5 gives a radius of one; a quarter turn puts it all on the second component.
+    let u = 1.0 - libm::exp(-0.5);
+    assert!(matches!(drawn("random_normal(1)", &[u, 0.0]), Value::Number(n) if (n - 1.0).abs() < 1e-12));
+    assert!(matches!(drawn("random_normal(10, 2)", &[u, 0.5]), Value::Number(n) if (n - 8.0).abs() < 1e-12));
+    let bump = numbers_drawn("random_normal_2d((1, 1), 3)", &[u, 0.25]);
+    assert!((bump[0] - 1.0).abs() < 1e-12 && (bump[1] - 4.0).abs() < 1e-12, "{bump:?}");
+    assert_eq!(ty("random_normal_2d(1)"), Type::Tuple(Element::Number, 2));
+}
+
+fn numbers_drawn(src: &str, values: &[f64]) -> Vec<f64> {
+    drawn(src, values).as_numbers().unwrap()
+}
+
+#[test]
+fn every_draw_is_taken_whatever_branch_is_kept() {
+    let (_, given) = drawing("if true then random(1) else random_circle(1).x", &[0.5]);
+    assert_eq!(given, 3);
+    assert!(program("random(1) + 1", &Scope::default()).unwrap().draws());
+    assert!(!program("1 + 1", &Scope::default()).unwrap().draws());
+    let env = Scope::default().define("jitter", &[("x", Type::Number)], "x + random(1)");
+    assert!(program("jitter(2)", &env).unwrap().draws());
+}
+
+#[test]
+fn a_random_function_needs_a_good_source() {
+    assert_eq!(error("random(1)", &Scope::default()), ErrorKind::NoRandom);
+    assert_eq!(drawing("random(1)", &[1.0]).0.unwrap_err().kind, ErrorKind::BadRandom);
+    assert_eq!(drawing("random(1)", &[-0.1]).0.unwrap_err().kind, ErrorKind::BadRandom);
+    let count = |expected, found| ErrorKind::ArgCount { expected, found };
+    assert_eq!(error("random()", &Scope::default()), count(Arity::Between(1, 2), 0));
+    assert_eq!(error("random(1, 2, 3)", &Scope::default()), count(Arity::Between(1, 2), 3));
+    assert!(matches!(error("random_circle((1, 2))", &Scope::default()), ErrorKind::WrongType { .. }));
+    assert!(matches!(error("random_normal_2d(1, 2)", &Scope::default()), ErrorKind::WrongType { .. }));
+}

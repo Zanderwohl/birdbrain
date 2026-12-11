@@ -1,7 +1,9 @@
 # The birdbrain language
 
 An expression is a pure function: it has no state, no effects, no loops and no recursion, and every
-one finishes. The same inputs give the same output natively and in wasm.
+one finishes. The same inputs give the same output natively and in wasm. The one exception is the
+random functions, which take numbers from a sequence the host supplies (see Randomness); given the
+same sequence, they too give the same output everywhere.
 
 ## Names
 
@@ -134,6 +136,8 @@ too.
 | tuples | `extend(t, v)` appends `v`, of `t`'s element type; `truncate(t)` drops the last component |
 | tuples of numbers | `length(v) distance(a, b) dot(a, b) normalize(v) cross(a, b)` (three components); `lerp` takes two tuples of one length and a number |
 
+| random (see Randomness) | `random(max)` and `random(min, max)`, uniform in [0, `max`) or [`min`, `max`); `random_circle(radius)`, a point of two numbers uniform in the disk; `random_normal(sd)` and `random_normal(mean, sd)`, normally distributed; `random_normal_2d(sd)` and `random_normal_2d(center, sd)`, a point of two numbers about `(0, 0)` or `center` |
+
 `extend` refuses to make a tuple of five and `truncate` one of one. `normalize` of a zero tuple is
 not finite, so it is an error.
 
@@ -153,6 +157,23 @@ A `Run` is a stack machine with no jumps. An `if` computes both branches and kee
 `and` and `or` compute both sides; with no effects, this changes only the time a run takes. A run
 owns its stack and programs, so it can be kept and stepped within a budget each frame, and cloned.
 `evaluate` runs one to the end.
+
+## Randomness
+
+A random function takes its numbers from the host, through a `Random` given to `Run::step_with` or
+`evaluate_with`: each `next` is a number in [0, 1), and anything else is `BadRandom`. A run given
+no source (`Run::step`, `evaluate`, or the evaluator's `Store`) fails at the first draw with
+`NoRandom`, so a Variable's value can never be random. `Program::draws` says whether a program or
+a function it calls draws, so a host knows to give it a source.
+
+The library never makes a number up, so the host decides what the sequence is: a seeded generator
+every machine repeats, or one only an authority knows. Draws are taken in the order the program's
+ops run, and both branches of an `if` run, so a draw in the branch not kept is still taken. Each
+function draws a fixed count (`random` one, the others two), so how many numbers a run takes
+depends only on the program.
+
+`random_circle` takes the root of its first draw as the share of the radius, so equal areas are
+equally likely. The normal functions use the Box-Muller transform on two draws.
 
 ## Determinism
 

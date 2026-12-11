@@ -109,6 +109,8 @@ pub struct Program {
     pub(crate) ty: Type,
     /// One past the highest input slot this program or a function it calls reads.
     pub(crate) inputs: u16,
+    /// Whether it or a function it calls draws from the host's [`crate::Random`].
+    pub(crate) draws: bool,
 }
 
 impl Program {
@@ -123,6 +125,12 @@ impl Program {
     /// How many input values a run of it must be given.
     pub fn inputs(&self) -> u16 {
         self.inputs
+    }
+
+    /// Whether a run of it needs a [`crate::Random`]: [`crate::Run::step_with`] rather than
+    /// [`crate::Run::step`].
+    pub fn draws(&self) -> bool {
+        self.draws
     }
 }
 
@@ -155,6 +163,8 @@ pub fn compile(ast: &Ast, params: &[Param], env: &impl Env) -> Result<Program, E
         .iter()
         .map(|f| f.inputs)
         .fold(c.inputs, u16::max);
+    let draws = c.ops.iter().any(|op| matches!(op, Op::Call(b, _) if b.draws() > 0))
+        || c.functions.iter().any(|f| f.draws);
     Ok(Program {
         ops: c.ops,
         literals: c.literals,
@@ -162,6 +172,7 @@ pub fn compile(ast: &Ast, params: &[Param], env: &impl Env) -> Result<Program, E
         params: params.iter().map(|p| p.ty).collect(),
         ty,
         inputs,
+        draws,
     })
 }
 
