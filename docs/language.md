@@ -122,7 +122,8 @@ Every expression is checked before it runs, so a run never meets a type it does 
 Angles are radians unless the host declares degrees (`Env::angles` and `Types::angles`, or
 `Inputs::with_angles` for the evaluator), which `sin`, `cos`, `tan`, `asin`, `acos`, `atan` and
 `atan2` then take and give. In degrees, `sin`, `cos` and `tan` are exact at every multiple of 90°,
-so `cos(90)` is 0. `radians` and `degrees` convert as their names say, whichever unit the host uses. `min` and `max` take one argument or more; every other
+so `cos(90)` is 0. `radians` and `degrees` convert as their names say, whichever unit the host uses. `min` and `max` take one argument or more; `random`, `random_normal` and `random_normal_2d` take one
+or two; every other
 function takes a fixed number. `fract(x)` is `x - floor(x)`, so it lies in [0, 1) for negative `x`
 too.
 
@@ -135,7 +136,6 @@ too.
 | text | `text(x)` |
 | tuples | `extend(t, v)` appends `v`, of `t`'s element type; `truncate(t)` drops the last component |
 | tuples of numbers | `length(v) distance(a, b) dot(a, b) normalize(v) cross(a, b)` (three components); `lerp` takes two tuples of one length and a number |
-
 | random (see Randomness) | `random(max)` and `random(min, max)`, uniform in [0, `max`) or [`min`, `max`); `random_circle(radius)`, a point of two numbers uniform in the disk; `random_normal(sd)` and `random_normal(mean, sd)`, normally distributed; `random_normal_2d(sd)` and `random_normal_2d(center, sd)`, a point of two numbers about `(0, 0)` or `center` |
 
 `extend` refuses to make a tuple of five and `truncate` one of one. `normalize` of a zero tuple is

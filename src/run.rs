@@ -19,12 +19,8 @@ pub const STEP_LIMIT: u64 = 10_000_000;
 /// The most bytes joined text may hold, for the same doubling reason as [`STEP_LIMIT`].
 pub const TEXT_LIMIT: usize = 64 * 1024;
 
-/// Where a run's random functions take their numbers from, in the order the program calls them:
-/// each `next` is in [0, 1). The host decides the sequence, so it can make one that every machine
-/// repeats, or one that only it knows.
-///
-/// Both branches of an `if` run, so a draw in the branch not taken is still taken from the
-/// sequence. The count depends only on the program, never on the numbers drawn.
+/// The numbers a run's random functions draw, each in [0, 1), in op order. Both branches of an
+/// `if` run, so the count depends only on the program. See `docs/language.md`.
 pub trait Random {
     /// `None` when there is nothing to draw from.
     fn next(&mut self) -> Option<f64>;
@@ -228,9 +224,14 @@ impl Run {
                 stack.push(chosen);
             }
             Op::Call(b, n) if b.draws() > 0 => {
+                // Every draw is taken before any is judged, so a call takes its full count.
+                let mut drawn = [None; 2];
+                for draw in &mut drawn[..b.draws()] {
+                    *draw = random.next();
+                }
                 let mut draws = [0.0; 2];
-                for draw in &mut draws[..b.draws()] {
-                    let value = random.next().ok_or(Error::run(ErrorKind::NoRandom))?;
+                for (draw, value) in draws.iter_mut().zip(&drawn[..b.draws()]) {
+                    let value = value.ok_or(Error::run(ErrorKind::NoRandom))?;
                     if !(0.0..1.0).contains(&value) {
                         return Err(Error::run(ErrorKind::BadRandom));
                     }

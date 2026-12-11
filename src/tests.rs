@@ -985,7 +985,9 @@ fn drawn(src: &str, values: &[f64]) -> Value {
 fn random_functions_draw_from_the_host() {
     assert_eq!(drawn("random(10)", &[0.25]), Value::Number(2.5));
     assert_eq!(drawn("random(4, 8)", &[0.5]), Value::Number(6.0));
-    // The root puts a quarter of the draws inside half the radius.
+    let last = 1.0 - f64::EPSILON / 2.0;
+    assert!(matches!(drawn("random(1, 2)", &[last]), Value::Number(n) if n < 2.0));
+    assert_eq!(drawing("random_circle(1)", &[1.5, 0.5]).1, 2);
     let circle = numbers_drawn("random_circle(2)", &[0.25, 0.25]);
     assert!(circle[0].abs() < 1e-12 && (circle[1] - 1.0).abs() < 1e-12, "{circle:?}");
     // u = 1 - e^-0.5 gives a radius of one; a quarter turn puts it all on the second component.

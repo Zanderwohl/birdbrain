@@ -291,8 +291,7 @@ impl Builtin {
         }
     }
 
-    /// How many numbers it takes from the host's [`crate::Random`] each time it is called. Fixed,
-    /// so a program draws the same count whatever the numbers are.
+    /// Numbers taken from the host's [`crate::Random`] per call; fixed whatever they are.
     pub(crate) fn draws(self) -> usize {
         match self {
             Builtin::Random => 1,
@@ -423,8 +422,7 @@ pub(crate) fn apply(b: Builtin, args: &[Value]) -> Value {
     })
 }
 
-/// Applies a function that draws, given `draws` numbers in [0, 1) from the host, as many as
-/// [`Builtin::draws`] says.
+/// `draws` holds [`Builtin::draws`] numbers in [0, 1) from the host.
 pub(crate) fn apply_random(b: Builtin, args: &[Value], draws: &[f64]) -> Value {
     let x = |i: usize| match args[i] {
         Value::Number(n) => n,
@@ -440,7 +438,12 @@ pub(crate) fn apply_random(b: Builtin, args: &[Value], draws: &[f64]) -> Value {
     match b {
         Builtin::Random => match args.len() {
             1 => Value::Number(draws[0] * x(0)),
-            _ => Value::Number(x(0) + (x(1) - x(0)) * draws[0]),
+            _ => {
+                // Rounding can carry a draw just under 1 up to `max`, which the range leaves out.
+                let (lo, hi) = (x(0), x(1));
+                let n = lo + (hi - lo) * draws[0];
+                Value::Number(if n == hi && hi != lo { libm::nextafter(hi, lo) } else { n })
+            }
         },
         Builtin::RandomCircle => {
             // The root spreads the radius so that equal areas are equally likely.
