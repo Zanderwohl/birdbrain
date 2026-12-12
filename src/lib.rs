@@ -23,6 +23,7 @@ mod lex;
 mod parse;
 mod plan;
 mod run;
+mod scalar;
 mod value;
 
 pub use builtin::{Arity, Builtin, CONSTANTS};
@@ -34,6 +35,7 @@ pub use evaluate::{
 pub use parse::{Ast, MAX_DEPTH, Reads, names_read, parse, reads, rename, rename_member};
 pub use plan::{DuplicateKey, Node, OrderProblem, Plan, Planned, legal_range};
 pub use run::{Random, Run, STEP_LIMIT, Status, TEXT_LIMIT, evaluate, evaluate_with};
+pub use scalar::ScalarOp;
 pub use value::{
     Element, KEYWORDS, Member, TUPLE_LENGTHS, Type, Value, chain_text, is_reserved, is_valid_name,
     written_name,

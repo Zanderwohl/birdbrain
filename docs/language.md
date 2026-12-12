@@ -158,6 +158,11 @@ A `Run` is a stack machine with no jumps. An `if` computes both branches and kee
 owns its stack and programs, so it can be kept and stepped within a budget each frame, and cloned.
 `evaluate` runs one to the end.
 
+`Program::scalar_ops` gives a program as ops on numbers alone (`ScalarOp`), for a host that runs it
+where a `Run` cannot go, such as a shader. It gives nothing for a program that uses text, a tuple, a
+random function or a function Variable. Such a host computes in its own arithmetic, so its results
+are only near a `Run`'s.
+
 ## Randomness
 
 A random function takes its numbers from the host, through a `Random` given to `Run::step_with` or
